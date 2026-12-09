@@ -20,6 +20,7 @@ dependencies = [
 [project.scripts]
 epf-web = "epf_spain.web:main"
 epf-ingest = "epf_spain.ingest:main"
+epf-check = "epf_spain.check:main"
 
 [project.optional-dependencies]
 dev = [

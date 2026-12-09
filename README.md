@@ -58,6 +58,9 @@ clave duplicada y no cambia nada.
   ([`docs/rendimiento.md`](docs/rendimiento.md)).
 - `0007_spot_price_day.sql`: la vista `spot_price_day`, que dice qué días
   tienen el precio completo (regla 5).
+- `0008_forecast_day.sql`: la vista `forecast_day`, lo mismo para las
+  previsiones de demanda, eólica y solar, contando solo lo descargado antes
+  del cierre de las 12:00 del día anterior.
 
 En Windows no hace falta instalar `psql`: se usa el del contenedor `db`.
 Para aplicarlas desde cero en una base local:
@@ -102,8 +105,37 @@ epf-ingest datos/precio_spot/2026-11-24.json.gz   # o ficheros sueltos
   `spot_price_15m`). Otro indicador es un error: una serie nueva es antes
   una migración.
 
-Todavía no corre sola: se lanza a mano. El histórico de OMIE y MIBGAS no
-pasa por aquí (ver *El histórico*).
+Corre sola en cada ejecución del archivador, sobre los ficheros de los
+últimos siete días. El histórico de OMIE y MIBGAS no pasa por aquí (ver
+*El histórico*).
+
+### La comprobación: `epf-check`
+
+Después de la carga, el archivador comprueba que cada día que tiene que
+estar está entero en la base:
+
+```sh
+epf-check datos/
+epf-check datos/ --ahora 2026-12-09T18:00   # como si fuera esa hora de Madrid
+```
+
+- **Qué días:** los siete anteriores a mañana, siempre, en las cuatro
+  series; las previsiones de mañana, desde las 11:35, y el precio de
+  mañana, desde las 17:29 (hora de Madrid).
+- **Primero la base:** `forecast_day` para las previsiones y
+  `spot_price_day` para el precio. Si a un día le falta algo, mira el
+  fichero del archivador para decir por qué: si el fichero está bien,
+  falló la carga, y hay que relanzar `epf-ingest` con él; si no está o
+  está incompleto, falló la descarga. Si la base no responde, mira solo
+  los ficheros.
+- **Un fichero completo:** tantos valores como periodos tiene el día de
+  Madrid (24, 23 o 25 horas; el precio, cuatro por hora), con los
+  instantes seguidos, sin nulos y con su `geo_name`; y en las previsiones,
+  `publicado_en` antes de las 12:00 del día anterior.
+- Termina con código 0 si está todo, 1 si falta algo o la base no
+  responde, y 2 sin `DATABASE_URL` o sin la carpeta. En GitHub Actions,
+  cada problema sale también como anotación de error, arriba en la página
+  de la ejecución, y el correo del fallo lo manda GitHub.
 
 ### El precio: de horario a cuartohorario
 
@@ -122,6 +154,12 @@ Un día incompleto no se publica (regla 5): la vista `spot_price_day` dice,
 para cada día de Madrid, cuántas horas tiene (23, 24 o 25), cuántas tienen
 precio y cuántas están completas, y `complete` solo si lo están todas. Las
 horas sin ningún dato no se rellenan: no salen, y el día queda incompleto.
+
+Para las previsiones, `forecast_day` hace lo mismo por día y previsión. Cada
+descarga es una versión, y solo cuentan las anteriores al cierre de las
+12:00 del día anterior: después, el dato ya no es *point-in-time*. El día
+está completo si una de esas versiones trae todas sus horas; no se mezclan
+horas de versiones distintas.
 
 ### El histórico: OMIE y MIBGAS
 
@@ -204,8 +242,8 @@ Hace falta Docker en marcha. Cada ejecución levanta un Postgres 18 aparte,
 con los datos en memoria, le aplica `migrations/` y lo borra al terminar:
 no toca la base del `compose` ni Neon. Cada test corre dentro de una
 transacción que se deshace al acabar, así que lo que carga uno no lo ve el
-siguiente. Los del comando `epf-ingest`, que abre su propia conexión y
-confirma, vacían `observation` al acabar. Los datos de prueba son días reales, en
+siguiente. Los de los comandos `epf-ingest` y `epf-check`, que abren su
+propia conexión y confirman, vacían `observation` al acabar. Los datos de prueba son días reales, en
 [`tests/fixtures/`](tests/fixtures).
 
 - `test_dst_and_utc.py`: los días de 23 y 25 horas y UTC frente a hora de
@@ -218,6 +256,12 @@ confirma, vacían `observation` al acabar. Los datos de prueba son días reales,
   los valores exactos y en UTC, que relanzar no duplica, que una descarga
   posterior es otra versión, que un fichero roto no deja nada a medias y
   el comando entero frente a los JSON leídos aparte.
+- `test_check.py`: `forecast_day` (el cambio de hora, las versiones
+  después del cierre, las que no se mezclan) y `epf-check`: qué días se
+  exigen a cada hora, qué le falta a un fichero (una hora en medio, la
+  segunda 02:00 del 25 oct, nulos, otra zona, descargado tarde) y el
+  diagnóstico de cada caso, también sin base. Los archivos de prueba se
+  generan en el test con las funciones de `build.py`.
 
 La CI los pasa en cada PR y en cada push a `main`, después de ruff y antes
 de construir la imagen: si un test falla, no se despliega.

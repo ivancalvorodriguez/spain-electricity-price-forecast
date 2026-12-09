@@ -314,3 +314,31 @@ La cadena, en el secret `NEON_DATABASE_URL` del archivador.
   completitud del día son de la S9.
 - Las ejecuciones del archivador ganan unos segundos (instalar el paquete
   y conectar): revisar a final de mes el gasto de Actions.
+
+## 09/12/2026 · previsiones completas, en Neon (migración 0008), y `epf-check`
+
+**Qué se hizo.** La `0008_forecast_day.sql` (la vista `forecast_day`: una
+fila por día de Madrid y previsión, con las horas que tiene y las que trae
+la mejor descarga anterior al cierre de las 12:00 del día anterior;
+`complete` solo si las trae todas), aplicada el 09/12 en la rama
+`production` de Neon por la cadena directa, en una sola transacción. Antes
+de fusionar el PR, como la 0007. Antes, probada en el Postgres de usar y
+tirar de los tests (131 en verde) y en otro con todo lo archivado
+cargado (246 ficheros, 10.447 filas): 7 ms para siete días.
+
+**Qué se rompió.** Nada. `schema_migration` llega a `0008`. Demanda,
+eólica y solar, del 11/10 al 10/12: 61 días de 61 completos en cada una.
+`epf-check` contra Neon y la carpeta del archivador a las 14:49: todo
+completo, código 0.
+
+**Lo que podía haberse roto:**
+
+- La 0008 no se puede aplicar dos veces: falla en el `CREATE VIEW` y, por
+  la transacción, no deja nada a medias.
+- `forecast_day` depende de `calendar_day`, que termina el 31/12/2027:
+  desde el 31/12/2027 a las 11:35, `epf-check` sale en rojo con «el día
+  no está en calendar_day». Se arregla con la migración de festivos de
+  2028.
+- El paso `Comprobar` del archivador instala `epf-check` desde `main`: si
+  se sube antes de fusionar este PR, sale en rojo en cada ejecución
+  (`epf-check: command not found`).

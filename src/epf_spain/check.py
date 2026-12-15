@@ -13,6 +13,10 @@ Qué días se exigen, con la hora de Madrid:
 - las previsiones de mañana, desde las 11:35, después del repaso del archivador;
 - el precio de mañana, desde las 17:29.
 
+El precio de OMIE (`precio_omie`), del que sale lo que se publica, se exige igual que
+el de ESIOS, pero solo si el archivador tiene ya su carpeta: así esta versión se puede
+subir antes que la del archivador que lo baja.
+
 Un fichero está completo si tiene tantos valores como periodos tiene el día de
 Madrid (24, 23 o 25 horas; el precio, cuatro por hora), con los instantes seguidos
 del primero al último, sin nulos y con su `geo_name`, y, en las previsiones, con
@@ -35,15 +39,20 @@ import os
 import sys
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 import psycopg
 
-MADRID = ZoneInfo("Europe/Madrid")
-HOUR = timedelta(hours=1)
-QUARTER = timedelta(minutes=15)
+from epf_spain.madrid import (
+    HOUR,
+    MADRID,
+    QUARTER,
+    day_start_end,
+    madrid,
+)
+from epf_spain.omie import OmieError, parse_marginalpdbc
+
 CLOSE = time(12)  # cierre del mercado diario: las previsiones valen si llegan antes
 DAYS_BACK = 7  # los días anteriores a mañana que se exigen siempre
 FORECASTS_FROM = time(11, 35)  # las previsiones de mañana, tras el repaso
@@ -74,27 +83,9 @@ SERIES = (
     Series("precio_spot", 600, "spot_price_15m", QUARTER, "España", False),
 )
 PRICE = SERIES[3]
-
-
-def madrid(day: date, at: time = time(0)) -> datetime:
-    return datetime.combine(day, at, MADRID)
-
-
-def day_start_end(day: date) -> tuple[datetime, datetime]:
-    """Principio y fin del día de Madrid, en UTC.
-
-    En UTC a propósito: dos horas de Madrid con la misma `tzinfo` se restan como
-    horas de reloj, y el día del cambio de hora saldría de 24 horas.
-    """
-    return (
-        madrid(day).astimezone(UTC),
-        madrid(day + timedelta(days=1)).astimezone(UTC),
-    )
-
-
-def hours_in_day(day: date) -> int:
-    start, end = day_start_end(day)
-    return (end - start) // HOUR
+# El precio de OMIE, del archivador desde el 15 dic 2026. Ni indicador de ESIOS ni
+# geo_name: su fichero se mira con check_omie_file
+OMIE = Series("precio_omie", 0, "omie_spot_price_15m", QUARTER, "", False)
 
 
 def close_for(day: date) -> datetime:
@@ -102,16 +93,20 @@ def close_for(day: date) -> datetime:
     return madrid(day - timedelta(days=1), CLOSE)
 
 
-def required(now: datetime) -> list[tuple[date, Series]]:
-    """Los días y series que tienen que estar a esta hora de Madrid."""
+def required(now: datetime, omie: bool = False) -> list[tuple[date, Series]]:
+    """Los días y series que tienen que estar a esta hora de Madrid.
+
+    Con `omie`, también el precio de OMIE, con las mismas horas que el de ESIOS.
+    """
     local = now.astimezone(MADRID)
     tomorrow = local.date() + timedelta(days=1)
     days = [tomorrow - timedelta(days=n) for n in range(DAYS_BACK, 0, -1)]
-    wanted = [(day, series) for day in days for series in SERIES]
+    series = SERIES + (OMIE,) if omie else SERIES
+    wanted = [(day, s) for day in days for s in series]
     if local.time() >= FORECASTS_FROM:
         wanted += [(tomorrow, s) for s in SERIES if s.forecast]
     if local.time() >= PRICE_FROM:
-        wanted.append((tomorrow, PRICE))
+        wanted += [(tomorrow, s) for s in series if not s.forecast]
     return wanted
 
 
@@ -174,6 +169,21 @@ def check_file(path: Path, series: Series, day: date) -> list[str]:
     return problems
 
 
+def check_omie_file(path: Path, day: date) -> list[str]:
+    """Lo que le falta al fichero de OMIE del archivador (vacío: nada)."""
+    if not path.exists():
+        return ["no hay fichero"]
+    try:
+        with gzip.open(path, "rt", encoding="utf-8") as f:
+            doc = json.load(f)
+        parse_marginalpdbc(doc["texto"], day)
+    except OmieError as e:
+        return [str(e)]
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        return [f"no se puede leer: {e!r}"]
+    return []
+
+
 # Lo que dice la base de cada día: (completo, detalle para el mensaje)
 DbState = dict[tuple[date, str], tuple[bool, str]]
 
@@ -203,6 +213,24 @@ def read_db(conn: psycopg.Connection, days: Iterable[date]) -> DbState:
             complete,
             f"{hours_complete} de {hours} horas completas",
         )
+    # OMIE aparte: spot_price_day da por bueno el día si lo completa ESIOS. Se
+    # cuentan los cuartos de OMIE de cada día de calendar_day
+    rows = conn.execute(
+        "SELECT c.day, c.hours, count(DISTINCT o.period_start)"
+        " FROM calendar_day c"
+        " LEFT JOIN observation o"
+        "   ON o.indicator_id = (SELECT id FROM indicator WHERE code = %s)"
+        "  AND o.period_start >= c.day::timestamp AT TIME ZONE 'Europe/Madrid'"
+        "  AND o.period_start < (c.day + 1)::timestamp AT TIME ZONE 'Europe/Madrid'"
+        " WHERE c.day = ANY(%s)"
+        " GROUP BY c.day, c.hours",
+        (OMIE.indicator, days),
+    ).fetchall()
+    for day, hours, quarters in rows:
+        state[(day, OMIE.name)] = (
+            quarters == hours * 4,
+            f"{quarters} de {hours * 4} cuartos",
+        )
     return state
 
 
@@ -211,12 +239,20 @@ def diagnose(
 ) -> tuple[list[str], str]:
     """Qué le pasa al fichero y qué hacer: (problemas del fichero, conclusión)."""
     path = archive_path(data, series, day)
-    problems = check_file(path, series, day)
+    if series is OMIE:
+        problems = check_omie_file(path, day)
+    else:
+        problems = check_file(path, series, day)
     if not problems:
         return [], (
             f"falló la carga: el fichero está bien → epf-ingest {path.as_posix()}"
         )
     if problems == ["no hay fichero"]:
+        if series is OMIE:
+            return problems, (
+                "falló la descarga; el archivador lo vuelve a pedir en cada ejecución"
+                f" durante {DAYS_BACK} días"
+            )
         if not series.forecast:
             return problems, (
                 "falló la descarga; el archivador lo vuelve a pedir por la tarde"
@@ -238,7 +274,7 @@ class Report:
 
 
 def check(data: Path, now: datetime, url: str) -> Report:
-    wanted = required(now)
+    wanted = required(now, omie=(data / OMIE.name).is_dir())
     problems: list[str] = []
 
     state: DbState | None = None

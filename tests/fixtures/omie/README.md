@@ -40,3 +40,9 @@ docker compose exec -T db sh -c 'psql -U $POSTGRES_USER -d historico -q' > tests
 \copy (SELECT o.indicator_id, to_char(o.period_start AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS period_start, to_char(o.published_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS published_at, o.value, o.estimated FROM observation o WHERE o.indicator_id IN (6, 7) AND o.period_start >= '2025-09-30'::timestamp AT TIME ZONE 'Europe/Madrid' AND o.period_start < '2025-10-02'::timestamp AT TIME ZONE 'Europe/Madrid' ORDER BY o.period_start) TO STDOUT WITH (FORMAT csv, HEADER true)
 EOF
 ```
+
+`marginalpdbc_20261025.1` y `marginalpdbc_20261110.1`: los ficheros diarios
+de OMIE del 25 oct 2026 (el día de 25 horas, 100 cuartos) y del 10 nov 2026,
+byte a byte como los sirve OMIE (con CRLF: `.gitattributes` los deja sin
+tocar). Bajados el 9 nov 2026 con el histórico, de
+`https://www.omie.es/es/file-download?parents=marginalpdbc&filename=marginalpdbc_aaaammdd.1`.

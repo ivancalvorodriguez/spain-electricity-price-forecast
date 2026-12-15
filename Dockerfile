@@ -10,6 +10,9 @@ COPY pyproject.toml README.md ./
 COPY src/ src/
 RUN pip install --no-cache-dir .
 
+# lo que sirve la página: la previsión y los errores que escribe epf-publish en la CI
+COPY publicado/ publicado/
+
 # sin privilegios de root
 RUN useradd --create-home app
 USER app

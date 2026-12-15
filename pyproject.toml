@@ -21,6 +21,7 @@ dependencies = [
 epf-web = "epf_spain.web:main"
 epf-ingest = "epf_spain.ingest:main"
 epf-check = "epf_spain.check:main"
+epf-publish = "epf_spain.publish:main"
 
 [project.optional-dependencies]
 dev = [

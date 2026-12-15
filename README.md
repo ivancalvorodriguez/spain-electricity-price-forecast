@@ -3,7 +3,14 @@
 
 ## Estado
 
-En construcción.
+**v0.1.0**: en <https://epf-spain.onrender.com> se publica cada tarde la
+**previsión ingenua semanal** de D+2 a D+7 (cada hora, el precio de la misma
+hora del mismo día de la semana anterior), con las seis horas más baratas de
+cada día, y el error de cada día previsto en cuanto se conoce su precio. Es la
+referencia que tienen que batir los modelos: su rMAE es 1 por construcción.
+Lo que falta del párrafo de arriba (LEAR, el modelo con intervalos y el test
+de Diebold-Mariano) llega en las versiones siguientes; la 1.0, cuando lo
+cumpla entero. Los cambios de cada versión, en [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Arranque local
 
@@ -13,6 +20,7 @@ Hace falta Docker con Compose (Docker Desktop en Windows y macOS).
    Vale cualquiera: es solo para la base local. Sin contraseña, Postgres no arranca.
 2. Levanta todo: `docker compose up -d --build --wait`
 3. Comprueba que responde: <http://127.0.0.1:8000/health> devuelve `{"status": "ok"}`.
+   La página, en <http://127.0.0.1:8000/>, con lo que haya en `publicado/`.
 
 Qué arranca:
 
@@ -104,6 +112,11 @@ epf-ingest datos/precio_spot/2026-11-24.json.gz   # o ficheros sueltos
 - Solo conoce los indicadores 1775, 1777, 1779 y 600 (el precio, en
   `spot_price_15m`). Otro indicador es un error: una serie nueva es antes
   una migración.
+- El precio de OMIE del archivador (`precio_omie/<día>.json.gz`, con
+  `fuente: omie` y el `marginalpdbc` del día tal cual en `texto`) entra en
+  `omie_spot_price_15m`, con `published_at` también la hora de descarga
+  (`epf_spain.omie`). Tiene que traer todos los cuartos del día de Madrid
+  (92, 96 o 100), seguidos y del día que dice; si no, no entra nada.
 
 Corre sola en cada ejecución del archivador, sobre los ficheros de los
 últimos siete días. El histórico de OMIE y MIBGAS no pasa por aquí (ver
@@ -132,10 +145,40 @@ epf-check datos/ --ahora 2026-12-09T18:00   # como si fuera esa hora de Madrid
   Madrid (24, 23 o 25 horas; el precio, cuatro por hora), con los
   instantes seguidos, sin nulos y con su `geo_name`; y en las previsiones,
   `publicado_en` antes de las 12:00 del día anterior.
+- **El precio de OMIE** (`precio_omie`) se exige con las mismas horas que el
+  de ESIOS, pero solo si el archivador tiene ya esa carpeta. En la base
+  cuenta los cuartos de OMIE de cada día, aparte de `spot_price_day`, que da
+  el día por completo también si lo completa ESIOS.
 - Termina con código 0 si está todo, 1 si falta algo o la base no
   responde, y 2 sin `DATABASE_URL` o sin la carpeta. En GitHub Actions,
   cada problema sale también como anotación de error, arriba en la página
   de la ejecución, y el correo del fallo lo manda GitHub.
+
+### La publicación: `epf-publish`
+
+Cada tarde, el workflow `publicar` (a las 18:15 y, por si acaso, a las 20:45
+de Madrid) lanza `epf-publish publicado` contra Neon, guarda en `main` lo que
+haya cambiado en [`publicado/`](publicado) y llama al gancho de Render. La
+página sirve esos ficheros: no consulta la base.
+
+- **La previsión de hoy**, `publicado/previsiones/<D>.json`: la ingenua
+  semanal de D+2 a D+7. El día D+k copia D+k-7, entre D-5 y D: todo existía
+  antes del cierre de la subasta de cada día previsto. Se empareja por hora
+  de reloj de Madrid: el día de 25 horas copia su 02:00 dos veces y el que
+  copia uno de 23 horas pone en la 02:00 la 01:00 (`epf_spain.naive`).
+- **Se escribe una sola vez.** Si el fichero de hoy ya existe, no se vuelve a
+  calcular: lo publicado es lo que se previó, y el commit dice cuándo.
+- **Un día que copia otro incompleto queda sin prever**, con el motivo
+  (regla 5), y el comando termina con código 1: el workflow sale en rojo y
+  llega el correo.
+- **El error**, `publicado/errores.json`: para cada día previsto con el
+  precio completo, el MAE de cada previsión que lo cubría, por horizonte, y
+  el resumen con el rMAE. Un día sin previsión sale como hueco del sistema.
+- **Solo con el precio de OMIE**, que se puede publicar citando la fuente; el
+  de ESIOS no se publica en bruto (reglas 4 y 6), así que no entra aquí.
+
+Necesita el secret `NEON_DATABASE_URL` (la cadena del *pooler*) en el
+entorno `production`, junto a `RENDER_DEPLOY_HOOK_URL`.
 
 ### El precio: de horario a cuartohorario
 
@@ -256,6 +299,12 @@ propia conexión y confirman, vacían `observation` al acabar. Los datos de prue
   los valores exactos y en UTC, que relanzar no duplica, que una descarga
   posterior es otra versión, que un fichero roto no deja nada a medias y
   el comando entero frente a los JSON leídos aparte.
+- `test_omie.py`: el `marginalpdbc` (cuartos y horas, el día de 25 horas,
+  filas de otro día, cuartos que faltan, una página web en vez del fichero),
+  su carga y la comprobación de OMIE en `epf-check`.
+- `test_publish.py`: la ingenua semanal en los cambios de hora, las horas más
+  baratas, el MAE y `epf-publish` de principio a fin (la previsión, que se
+  escribe una vez; el error, cuando llega el precio; los huecos), y la página.
 - `test_check.py`: `forecast_day` (el cambio de hora, las versiones
   después del cierre, las que no se mezclan) y `epf-check`: qué días se
   exigen a cada hora, qué le falta a un fichero (una hora en medio, la
@@ -270,7 +319,8 @@ Los datos de ESIOS no se publican (el token es de uso personal): los
 ficheros de `tests/fixtures/esios/` tienen el formato de ESIOS, pero todos
 los valores son inventados. Los genera `tests/fixtures/esios/build.py`. El
 precio de `tests/fixtures/omie/` es de OMIE ([omie.es](https://www.omie.es)),
-que permite usarlo citando la fuente.
+que permite usarlo citando la fuente. Los demás días de OMIE de los tests se
+generan con precios inventados (`omie_text`, en `conftest.py`).
 
 ## Despliegue
 
@@ -282,6 +332,10 @@ tests y la imagen), el workflow llama al gancho de Render con ese commit.
 El plan gratuito tiene 512 MB de memoria y 0,1 CPU, y se apaga a los 15
 minutos sin tráfico: la primera visita después tarda alrededor de un minuto.
 Para una página que lee ficheros precalculados es asumible.
+
+La página (`/`) y sus datos (`/api/prevision` y `/api/errores`) salen de
+`publicado/`, que va dentro de la imagen: cada publicación diaria es también
+un despliegue, que lanza el workflow `publicar`.
 
 Lo que se rompió en cada despliegue, y por qué, está en
 [`docs/despliegues.md`](docs/despliegues.md).

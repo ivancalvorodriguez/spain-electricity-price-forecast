@@ -23,11 +23,11 @@ from epf_spain.check import (
     SERIES,
     Series,
     check_file,
-    hours_in_day,
     main,
     required,
 )
 from epf_spain.ingest import load_file
+from epf_spain.madrid import hours_in_day
 
 MADRID = ZoneInfo("Europe/Madrid")
 DEMAND, WIND, SOLAR = SERIES[:3]

@@ -1,0 +1,2 @@
+# Los ficheros de OMIE, byte a byte como los sirve OMIE (con CRLF)
+tests/fixtures/omie/marginalpdbc_* -text

@@ -16,19 +16,25 @@ Lo caro se hace una vez y lo que los tests ensucian se limpia en cada uno:
   `tests/fixtures/` en `observation`, dentro de la transacción del test.
 - `committed_db_url` (función): para lo que abre su propia conexión y confirma,
   como el comando `epf-ingest`. La misma base; al acabar, vacía `observation`.
+- `omie_text` y `write_omie`: un `marginalpdbc` de cualquier día con precios
+  inventados, y el `.json.gz` que guardaría el archivador con él.
 
 Hace falta Docker en marcha. La primera vez baja la imagen `postgres:18`.
 """
 
+import gzip
+import json
 import subprocess
 import time
 from collections.abc import Callable, Iterator
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import psycopg
 import pytest
 
 from epf_spain.ingest import load_file
+from epf_spain.madrid import hours_in_day, madrid
 
 ROOT = Path(__file__).parent.parent
 MIGRATIONS = sorted((ROOT / "migrations").glob("*.sql"))
@@ -174,3 +180,44 @@ def load_omie(db: psycopg.Connection) -> Callable[[str], None]:
 def load_omie_dst(load_omie: Callable[[str], None]) -> None:
     """Carga el precio de OMIE de los días de cambio de hora de 2023 a 2026."""
     load_omie("cambios_de_hora")
+
+
+def omie_text(day: date, price: Callable[[int], float] | None = None) -> str:
+    """Un `marginalpdbc` de `day` en cuartos, con precios inventados.
+
+    `price(n)` da el precio del cuarto n (desde 0); por defecto, 100 + n/4. Con el
+    formato de OMIE: cabecera, una fila por cuarto (Portugal y España, iguales) y
+    el asterisco final, con CRLF.
+    """
+    price = price or (lambda n: 100 + n / 4)
+    rows = [
+        f"{day.year};{day.month:02d};{day.day:02d};{n + 1};{price(n)};{price(n)};"
+        for n in range(hours_in_day(day) * 4)
+    ]
+    return "\r\n".join(["MARGINALPDBC;", *rows, "*", ""])
+
+
+def omie_doc(day: date, text: str, published: datetime | None = None) -> dict:
+    """Lo que guarda el archivador de OMIE: el fichero tal cual, en `texto`."""
+    published = published or madrid(day - timedelta(days=1)).replace(hour=17, minute=29)
+    return {
+        "fuente": "omie",
+        "fichero": f"marginalpdbc_{day:%Y%m%d}.1",
+        "dia": day.isoformat(),
+        "publicado_en": published.astimezone(UTC).isoformat(timespec="seconds"),
+        "texto": text,
+    }
+
+
+@pytest.fixture
+def write_omie() -> Callable[..., Path]:
+    """Fábrica: `write_omie(datos, día, texto=None)`, el `precio_omie/<día>.json.gz`."""
+
+    def write(data: Path, day: date, text: str | None = None) -> Path:
+        path = data / "precio_omie" / f"{day.isoformat()}.json.gz"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        doc = omie_doc(day, omie_text(day) if text is None else text)
+        path.write_bytes(gzip.compress(json.dumps(doc).encode()))
+        return path
+
+    return write

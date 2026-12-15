@@ -1,4 +1,4 @@
-"""Carga en `observation` lo que guarda el archivador de ESIOS.
+"""Carga en `observation` lo que guarda el archivador de ESIOS y de OMIE.
 
 El archivador (el repo privado `archivador_luz`) deja un fichero por serie y día,
 `<serie>/<día>.json.gz`, con `indicador`, `dia`, `publicado_en` (la hora a la que lo
@@ -13,6 +13,11 @@ una fila de `observation`:
   mismo día es otra versión y entra como filas nuevas; la misma descarga dos
   veces no entra dos veces (`ON CONFLICT DO NOTHING` sobre la clave primaria).
 - `value`: en `Decimal`, exacto desde el JSON (decisión 5 del esquema).
+
+Los de OMIE (`precio_omie/<día>.json.gz`, con `fuente: omie`) traen en `texto` el
+`marginalpdbc` del día tal cual: entran en `omie_spot_price_15m` (o en el horario, si
+el fichero es de horas), con `published_at` también la hora de descarga
+(`epf_spain.omie`). Un día de OMIE a medias es un error y no entra.
 
 Cada fichero va en su propia transacción: o entra entero o no entra nada.
 
@@ -31,11 +36,13 @@ import os
 import sys
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
 import psycopg
+
+from epf_spain.omie import OmieError, parse_marginalpdbc
 
 # indicador de ESIOS -> indicator.id (migrations/0002_reference_data.sql).
 # El 600 va al cuartohorario: el archivador empezó en octubre de 2026, un año
@@ -76,6 +83,15 @@ def read_archived(path: Path) -> Archived:
     try:
         with gzip.open(path, "rt", encoding="utf-8") as f:
             data = json.load(f, parse_float=Decimal)
+        if data.get("fuente") == "omie":
+            indicator_id, values = parse_marginalpdbc(
+                data["texto"], date.fromisoformat(data["dia"])
+            )
+            return Archived(
+                indicator_id=indicator_id,
+                published_at=_aware(data["publicado_en"], "publicado_en"),
+                values=values,
+            )
         indicator = data["indicador"]
         if indicator not in ESIOS_INDICATOR:
             raise IngestError(f"{path}: indicador de ESIOS desconocido: {indicator!r}")
@@ -89,6 +105,8 @@ def read_archived(path: Path) -> Archived:
         )
     except IngestError:
         raise
+    except OmieError as e:
+        raise IngestError(f"{path}: el fichero de OMIE no vale: {e}") from e
     except (OSError, ValueError, KeyError, TypeError) as e:
         raise IngestError(f"{path}: no tiene el formato del archivador: {e!r}") from e
 
@@ -127,7 +145,7 @@ def find_files(paths: Iterable[Path]) -> list[Path]:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="epf-ingest",
-        description="Carga en observation los .json.gz del archivador de ESIOS. "
+        description="Carga en observation los .json.gz del archivador (ESIOS y OMIE). "
         "La base, la de la variable de entorno DATABASE_URL.",
     )
     parser.add_argument(

@@ -1,0 +1,75 @@
+name: publicar
+
+# Cada tarde: la previsión ingenua de D+2 a D+7 y el error de lo ya previsto, con el
+# precio de OMIE que el archivador cargó en Neon. Escribe en publicado/, lo guarda en
+# main y despliega la página.
+on:
+  schedule:
+    # Hora de Madrid. El archivador carga el precio de mañana a las 17:29; la segunda,
+    # por si la primera no se lanza o el archivador llega tarde. Una previsión se
+    # escribe una sola vez al día: la segunda ejecución solo añade errores nuevos.
+    - cron: "15 18 * * *"
+      timezone: "Europe/Madrid"
+    - cron: "45 20 * * *"
+      timezone: "Europe/Madrid"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publicar
+  cancel-in-progress: false
+
+jobs:
+  publicar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Los secrets (Neon y el gancho de Render) viven en el entorno production,
+    # limitado a main
+    environment:
+      name: production
+      url: https://epf-spain.onrender.com
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"   # la de la imagen
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: pip install .
+      - name: Previsión y error
+        # Sale en rojo si hoy queda algún día sin prever (falta el precio de OMIE del
+        # día que copia): lo que sí se previó se guarda igual en los pasos de después
+        env:
+          DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
+        run: epf-publish publicado
+      - name: Guardar en el repo
+        id: guardar
+        if: ${{ !cancelled() }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add publicado
+          if git diff --cached --quiet; then
+            echo "Nada nuevo"
+            echo "cambios=no" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git commit -m "chore: publish forecast $(TZ=Europe/Madrid date +%F)"
+          # Si entró otro commit en main mientras tanto, encima de él
+          git push || { git pull --rebase && git push; }
+          echo "cambios=si" >> "$GITHUB_OUTPUT"
+      - name: Desplegar
+        # El push con GITHUB_TOKEN no lanza el workflow ci, así que el gancho se llama
+        # aquí, con el commit recién guardado. Igual que en ci.yml
+        if: ${{ !cancelled() && steps.guardar.outputs.cambios == 'si' }}
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -z "$RENDER_DEPLOY_HOOK_URL" ]; then
+            echo "::error::Falta RENDER_DEPLOY_HOOK_URL en el entorno production"
+            exit 1
+          fi
+          curl --fail --silent --show-error --max-time 60 --retry 2 --retry-all-errors \
+            --request POST "${RENDER_DEPLOY_HOOK_URL}&ref=$(git rev-parse HEAD)"

@@ -433,3 +433,36 @@ dos días, con un MAE de 15,34 €/MWh y un rMAE de 1,000.
 - **La hora del bot:** entre las 18:10 y las 18:25 y entre las 20:40 y las
   20:55, el bot escribe en `main`. Si se fusiona a esas horas, una de las
   dos escrituras choca. Se fusionó a las 16:06.
+
+## 16/12/2026 · v0.3.0: todo lo previsto contra lo real (PR #20)
+
+**Qué se hizo.** El PR #20, fusionado con *squash* a las 19:06 (`4d5d9aa`),
+con la CI y el despliegue en verde (de 19:07:02 a 19:08:03). La primera
+publicación, a mano desde *Run workflow* a las 19:07:51 (`fed1c3f`):
+`errores.json` con la forma nueva (con `semanas`, `versiones`, `peores` y
+`meses`, y sin las horas) y el primer fichero del detalle,
+`publicado/errores/2026-12.json`. En la página, en v0.3.0, las cuatro vistas
+del histórico: la semana del 14 dic, el jue 17 hora a hora, el mapa de
+diciembre y los peores días. `/api/errores/2026-12` da el detalle (lo
+previsto para el 17 a las 00:00, 202,06, lo del 10 dic) y un mes con un
+nombre raro da 404.
+
+**Qué se rompió.** Nada. `publicar` se lanzó antes de que acabara el
+despliegue de la CI, así que Render desplegó dos veces seguidas. La última
+ya llevaba los datos.
+
+**Lo que podía haberse roto:**
+
+- **`/api/errores` cambia de forma otra vez:** los días ya no llevan las
+  horas del precio real. Quien las lea tiene que ir a
+  `/api/errores/AAAA-MM`.
+- **La página nueva con el `errores.json` viejo:** entre el despliegue del
+  PR y la primera publicación, el detalle del día no existía. La página lo
+  dice («todavía no está publicado») en vez de romperse. Probado en local
+  antes de subirlo.
+- **El tamaño:** el mapa de calor son unas 750 casillas; la página va
+  comprimida (`GZipMiddleware`). El fichero del mes en curso se reescribe
+  cada día, y a principio de mes aparece uno nuevo.
+- **Nada se recorta:** los errores se rehacen desde la primera previsión en
+  cada ejecución. Si un día el cálculo tarda demasiado, la salida es
+  guardar los meses cerrados, no recortar el histórico.

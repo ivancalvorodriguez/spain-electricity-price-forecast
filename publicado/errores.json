@@ -1,5 +1,6 @@
 {
- "metodo": "ingenua semanal",
+ "metodo": "ingenua con calendario",
+ "referencia": "ingenua semanal",
  "fuente": "OMIE (omie.es), precio marginal del mercado diario, sistema español",
  "unidad": "EUR/MWh",
  "hasta": "2026-12-16",
@@ -7,6 +8,7 @@
   "dias_con_error": 0,
   "previsiones_evaluadas": 0,
   "mae": null,
+  "mae_ingenua": null,
   "rmae": null,
   "mae_por_horizonte": {
    "2": null,

@@ -1,4 +1,4 @@
-"""La ingenua semanal, su error y lo que publica `epf-publish`.
+"""La ingenua semanal, la de calendario, su error y lo que publica `epf-publish`.
 
 Con precios inventados: cada día X vale 10·(día del mes) + la hora del día, así que
 se sabe de memoria qué tiene que salir.
@@ -16,9 +16,17 @@ from conftest import omie_text
 
 from epf_spain.ingest import load_file
 from epf_spain.madrid import MADRID, clock, hours_in_day, hours_of_day
-from epf_spain.naive import Hourly, cheapest, mae, naive_weekly
-from epf_spain.publish import errors_doc, forecast_doc, main
-from epf_spain.web import num, render_page, ticks
+from epf_spain.naive import (
+    Hourly,
+    Plan,
+    calendar_plan,
+    cheapest,
+    mae,
+    naive_calendar,
+    naive_weekly,
+)
+from epf_spain.publish import errors_doc, forecast_doc, main, model_doc
+from epf_spain.web import latest_forecast, num, render_page, ticks
 
 
 def flat(day: date, price: Callable[[int], float]) -> Hourly:
@@ -95,6 +103,66 @@ def test_mae() -> None:
     assert mae(forecast, actual) == Decimal(3)
     with pytest.raises(ValueError, match="no tienen las mismas horas"):
         mae(forecast[:-1], actual)
+
+
+# --- La ingenua con calendario -------------------------------------------------
+
+# Los festivos nacionales de la Navidad de 2026-27 (los de la 0005)
+CHRISTMAS = {date(2026, 12, 25), date(2027, 1, 1), date(2027, 1, 6)}
+
+
+def christmas(day: date) -> bool:
+    return day in CHRISTMAS
+
+
+@pytest.mark.parametrize(
+    ("target", "copied", "factor", "rule"),
+    [
+        # un día normal: la semanal
+        (date(2026, 12, 23), date(2026, 12, 16), "1", "semanal"),
+        # festivo que copia un laborable: ×0,85
+        (date(2026, 12, 25), date(2026, 12, 18), "0.85", "festivo nacional"),
+        (date(2027, 1, 6), date(2026, 12, 30), "0.85", "festivo nacional"),
+        # festivo que copia otro festivo: la semanal
+        (date(2027, 1, 1), date(2026, 12, 25), "1", "semanal"),
+        # laborable que copia un festivo: el de hace dos semanas...
+        (date(2027, 1, 13), date(2026, 12, 30), "1", "hace una semana fue festivo"),
+        # ... o tres, si hace dos también fue festivo
+        (date(2027, 1, 8), date(2026, 12, 18), "1", "hace una semana fue festivo"),
+    ],
+)
+def test_the_calendar_plan(target: date, copied: date, factor: str, rule: str) -> None:
+    plan = calendar_plan(target, christmas)
+    assert (plan.copied, plan.factor) == (copied, Decimal(factor))
+    assert plan.rule.startswith(rule)
+
+
+def test_a_sunday_is_always_weekly() -> None:
+    # Un domingo festivo (o que copia un domingo festivo) ya copia un domingo
+    plan = calendar_plan(date(2027, 1, 3), lambda d: d == date(2027, 1, 3))
+    assert plan == Plan(date(2026, 12, 27), Decimal(1), "semanal")
+
+
+def test_the_calendar_naive_scales_the_copied_day() -> None:
+    hourly = flat(date(2026, 12, 18), lambda n: 100 + n)
+    plan = calendar_plan(date(2026, 12, 25), christmas)
+    forecast = naive_calendar(date(2026, 12, 25), plan, hourly)
+    assert [p for _, p in forecast] == [Decimal("0.85") * (100 + n) for n in range(24)]
+    del hourly[hours_of_day(date(2026, 12, 18))[3]]
+    assert naive_calendar(date(2026, 12, 25), plan, hourly) is None
+
+
+def test_a_year_without_holidays_is_a_gap() -> None:
+    hourly: Hourly = {}
+    for d in days(date(2027, 12, 20), date(2027, 12, 26)):
+        hourly |= flat(d, lambda n: 50)
+    holidays = {d: False for d in days(date(2027, 12, 1), date(2027, 12, 31))}
+    doc = model_doc(date(2027, 12, 27), at(date(2027, 12, 27)), hourly, holidays)
+    # El 1 ene 2028 (D+5) y el 3 (D+7) caen en un año sin festivos cargados; el 2,
+    # domingo, no necesita el calendario
+    gaps = [d["horas"] is None for d in doc["dias"]]
+    assert gaps == [False, False, False, True, False, True]
+    assert doc["dias"][3]["motivo"] == "falta el calendario de festivos de 2028"
 
 
 # --- epf-publish, de principio a fin ---------------------------------------------
@@ -201,16 +269,22 @@ def test_the_error_once_the_real_price_is_known(
     day17, day18 = errors["dias"]
     # El 17 copió el 10: 100 + h frente a 170 + h, 70 €/MWh en cada hora
     assert day17["media_real"] == 181.5
+    # Sin festivos, la de calendario es la semanal: el mismo error
     assert day17["previsiones"] == [
-        {"emitida": "2026-12-15", "horizonte": 2, "mae": 70.0}
+        {
+            "emitida": "2026-12-15",
+            "horizonte": 2,
+            "metodo": "ingenua con calendario",
+            "mae": 70.0,
+            "mae_ingenua": 70.0,
+        }
     ]
-    assert day18["previsiones"] == [
-        {"emitida": "2026-12-15", "horizonte": 3, "mae": 70.0}
-    ]
+    assert day18["previsiones"][0]["mae"] == 70.0
     assert errors["resumen"] == {
         "dias_con_error": 2,
         "previsiones_evaluadas": 2,
         "mae": 70.0,
+        "mae_ingenua": 70.0,
         "rmae": 1.0,
         "mae_por_horizonte": {
             "2": 70.0,
@@ -221,10 +295,11 @@ def test_the_error_once_the_real_price_is_known(
             "7": None,
         },
     }
-    assert sorted(p.name for p in (published / "previsiones").iterdir()) == [
-        "2026-12-15.json",
-        "2026-12-17.json",
-    ]
+    for kind in ("previsiones", "calendario"):
+        assert sorted(p.name for p in (published / kind).iterdir()) == [
+            "2026-12-15.json",
+            "2026-12-17.json",
+        ]
 
 
 def test_before_the_price_of_tomorrow_the_errors_stop_today(
@@ -257,6 +332,81 @@ def test_a_day_copying_an_incomplete_day_is_a_gap(
     }
     assert all(d["horas"] for i, d in enumerate(doc["dias"]) if i != 3)
     assert "ERROR Sin previsión para 2026-12-20" in capsys.readouterr().out
+
+
+def test_christmas_is_forecast_with_the_calendar(
+    load_days: Callable[..., None], published: Path
+) -> None:
+    # El vie 18 dic, D+7 es el vie 25, Navidad: festivo que copia un laborable
+    load_days(*days(date(2026, 12, 13), date(2026, 12, 19)))
+    assert main([str(published)], now=at(date(2026, 12, 18))) == 0
+    naive = read(published / "previsiones" / "2026-12-18.json")
+    model = read(published / "calendario" / "2026-12-18.json")
+    assert model["metodo"] == "ingenua con calendario"
+    christmas_day = model["dias"][5]
+    assert (christmas_day["dia"], christmas_day["copia"]) == (
+        "2026-12-25",
+        "2026-12-18",
+    )
+    assert christmas_day["regla"].startswith("festivo nacional")
+    # El 18 vale 180 + h: la de calendario, ×0,85; la semanal, tal cual
+    assert christmas_day["horas"][0]["precio"] == 153.0
+    assert christmas_day["horas"][23]["precio"] == round(0.85 * 203, 2)
+    assert naive["dias"][5]["horas"][0]["precio"] == 180.0
+    # Los demás días, iguales
+    for a, b in zip(naive["dias"][:5], model["dias"][:5], strict=True):
+        assert a["horas"] == b["horas"] and b["regla"] == "semanal"
+
+
+def day_hours(day: date, value: float) -> list[dict]:
+    return [
+        {"inicio": m.isoformat(), "hora": "", "precio": value}
+        for m in hours_of_day(day)
+    ]
+
+
+def test_the_rmae_compares_the_published_with_the_weekly() -> None:
+    day = date(2026, 12, 25)
+    hourly = flat(day, lambda n: 100)
+
+    def issue(issued: str, value: float, method: str) -> dict:
+        return {
+            "emitida": issued,
+            "metodo": method,
+            "dias": [
+                {"dia": day.isoformat(), "horizonte": 7, "horas": day_hours(day, value)}
+            ],
+        }
+
+    # Emitida el 18: la semanal falla 40 y la de calendario, 10. La del 19 (D+6) no
+    # tiene de calendario (como las de antes de la v0.2.0): la publicada es la semanal
+    weekly = [issue("2026-12-18", 140, "s"), issue("2026-12-19", 120, "s")]
+    weekly[1]["dias"][0]["horizonte"] = 6
+    models = [issue("2026-12-18", 110, "c")]
+    errors = errors_doc(weekly, hourly, day, models)
+    assert errors["dias"][0]["previsiones"] == [
+        {
+            "emitida": "2026-12-19",
+            "horizonte": 6,
+            "metodo": "ingenua semanal",
+            "mae": 20.0,
+            "mae_ingenua": 20.0,
+        },
+        {
+            "emitida": "2026-12-18",
+            "horizonte": 7,
+            "metodo": "ingenua con calendario",
+            "mae": 10.0,
+            "mae_ingenua": 40.0,
+        },
+    ]
+    summary = errors["resumen"]
+    assert (summary["mae"], summary["mae_ingenua"]) == (15.0, 30.0)
+    assert summary["rmae"] == 0.5
+    assert (errors["metodo"], errors["referencia"]) == (
+        "ingenua con calendario",
+        "ingenua semanal",
+    )
 
 
 def test_without_database_url(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -342,6 +492,74 @@ def test_the_page_with_errors() -> None:
     }
     html = render_page(sample_forecast(), errors)
     assert "12,35" in html and "1.234,50" in html and "7,00" in html
+
+
+def test_the_page_says_which_days_have_holidays() -> None:
+    hourly: Hourly = {}
+    for d in days(date(2026, 12, 13), date(2026, 12, 18)):
+        hourly |= flat(d, lambda n, d=d: 10 * d.day + n)
+    holidays = {
+        d: d == date(2026, 12, 25) for d in days(date(2026, 11, 1), date(2026, 12, 31))
+    }
+    doc = model_doc(date(2026, 12, 18), at(date(2026, 12, 18)), hourly, holidays)
+    html = render_page(doc, None)
+    assert "Días con festivos" in html
+    assert "vie 25 dic: festivo nacional: el de hace una semana ×0,85" in html
+    assert "(copia el vie 18 dic)" in html
+
+
+def test_the_page_shows_the_weekly_error_when_it_differs() -> None:
+    errors = {
+        "resumen": {
+            "dias_con_error": 1,
+            "previsiones_evaluadas": 2,
+            "mae": 15.0,
+            "rmae": 0.5,
+        },
+        "dias": [
+            {
+                "dia": "2026-12-25",
+                "real": [],
+                "media_real": 100.0,
+                "previsiones": [
+                    {
+                        "emitida": "2026-12-19",
+                        "horizonte": 6,
+                        "mae": 20.0,
+                        "mae_ingenua": 20.0,
+                    },
+                    {
+                        "emitida": "2026-12-18",
+                        "horizonte": 7,
+                        "mae": 10.0,
+                        "mae_ingenua": 40.0,
+                    },
+                ],
+            }
+        ],
+    }
+    html = render_page(None, errors)
+    assert "<td>20,00</td>" in html  # la misma: una sola cifra
+    assert "ingenua 40,00" in html
+    assert "0,500" in html
+
+
+def test_the_latest_published_forecast(tmp_path: Path) -> None:
+    for kind, issued in (
+        ("previsiones", "2026-12-16"),
+        ("previsiones", "2026-12-17"),
+        ("calendario", "2026-12-17"),
+    ):
+        (tmp_path / kind).mkdir(exist_ok=True)
+        (tmp_path / kind / f"{issued}.json").write_text(
+            json.dumps({"emitida": issued, "metodo": kind}), encoding="utf-8"
+        )
+    assert latest_forecast(tmp_path)["metodo"] == "calendario"
+    (tmp_path / "previsiones" / "2026-12-18.json").write_text(
+        json.dumps({"emitida": "2026-12-18", "metodo": "previsiones"}), encoding="utf-8"
+    )
+    # Si un día solo está la semanal, la vigente es la semanal (la más nueva)
+    assert latest_forecast(tmp_path)["metodo"] == "previsiones"
 
 
 def test_number_format_and_ticks() -> None:

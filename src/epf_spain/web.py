@@ -1,5 +1,9 @@
 """La página: la última previsión publicada y el error de cada día, desde `publicado/`.
 
+La previsión publicada es la ingenua con calendario (`calendario/`) desde la v0.2.0 y,
+para los días de emisión anteriores, la ingenua semanal (`previsiones/`), que sigue
+siendo la referencia.
+
 No consulta la base ni ninguna API: sirve los ficheros que escribe `epf-publish` en
 la CI, que van dentro de la imagen. La carpeta, la de `EPF_PUBLICADO` (por defecto,
 `publicado` en la carpeta de trabajo: `/app/publicado` en la imagen).
@@ -35,9 +39,21 @@ def folder() -> Path:
     return Path(os.environ.get("EPF_PUBLICADO", "publicado"))
 
 
-def latest_forecast(base: Path) -> dict[str, Any] | None:
+def latest_naive(base: Path) -> dict[str, Any] | None:
+    """La última ingenua semanal, la referencia."""
     files = sorted((base / "previsiones").glob("*.json"))
     return json.loads(files[-1].read_text(encoding="utf-8")) if files else None
+
+
+def latest_forecast(base: Path) -> dict[str, Any] | None:
+    """La última previsión publicada: la de calendario si la hay para el último día
+    de emisión y, si no, la ingenua semanal."""
+    naive = latest_naive(base)
+    files = sorted((base / "calendario").glob("*.json"))
+    model = json.loads(files[-1].read_text(encoding="utf-8")) if files else None
+    if model is None or (naive is not None and naive["emitida"] > model["emitida"]):
+        return naive
+    return model
 
 
 def read_errors(base: Path) -> dict[str, Any] | None:
@@ -206,6 +222,22 @@ def forecast_table(doc: dict[str, Any]) -> str:
     )
 
 
+def rules_note(doc: dict[str, Any]) -> str:
+    """Los días que la ingenua con calendario no prevé con la semanal, y por qué."""
+    special = [d for d in doc["dias"] if d.get("regla", "semanal") != "semanal"]
+    if not special:
+        return ""
+    items = "".join(
+        f"<li>{escape(day_name(d['dia']))}: {escape(d['regla'])}"
+        f" (copia el {escape(day_name(d['copia']))}).</li>"
+        for d in special
+    )
+    return (
+        '<div class="note"><p><strong>Días con festivos.</strong> No se prevén con'
+        f" la semanal:</p><ul>{items}</ul></div>"
+    )
+
+
 def gaps_note(doc: dict[str, Any]) -> str:
     gaps = [d for d in doc["dias"] if d["horas"] is None]
     if not gaps:
@@ -217,6 +249,19 @@ def gaps_note(doc: dict[str, Any]) -> str:
         '<div class="note"><p><strong>Días sin previsión.</strong> Un día que copia'
         " otro incompleto no se rellena (regla 5):</p>"
         f"<ul>{items}</ul></div>"
+    )
+
+
+def error_cell(item: dict[str, Any] | None) -> str:
+    """El MAE de la publicada y, si la ingenua semanal se equivocó otra cosa (un día
+    con festivos), el suyo debajo."""
+    if item is None:
+        return "<td>—</td>"
+    naive = item.get("mae_ingenua")
+    if naive is None or naive == item["mae"]:
+        return f"<td>{num(item['mae'])}</td>"
+    return (
+        f'<td>{num(item["mae"])}<br><span class="sub">ingenua {num(naive)}</span></td>'
     )
 
 
@@ -232,15 +277,15 @@ def errors_section(errors: dict[str, Any] | None) -> str:
         '<div class="tiles">'
         f'<div class="tile"><span class="big">{num(summary["mae"])}</span>'
         "<span>MAE medio, €/MWh</span></div>"
-        f'<div class="tile"><span class="big">{num(summary["rmae"])}</span>'
-        "<span>rMAE frente a la ingenua</span></div>"
+        f'<div class="tile"><span class="big">{num(summary["rmae"], 3)}</span>'
+        "<span>rMAE frente a la ingenua semanal</span></div>"
         f'<div class="tile"><span class="big">{summary["dias_con_error"]}</span>'
         f"<span>días con error ({summary['previsiones_evaluadas']} previsiones)"
         "</span></div></div>"
     )
     rows = []
     for d in reversed(errors["dias"][-ERROR_DAYS:]):
-        by_k = {p["horizonte"]: p["mae"] for p in d.get("previsiones", [])}
+        by_k = {p["horizonte"]: p for p in d.get("previsiones", [])}
         if d["real"] is None:
             cells = f'<td colspan="7" class="none">{escape(d["motivo"])}</td>'
         elif not by_k:
@@ -250,7 +295,7 @@ def errors_section(errors: dict[str, Any] | None) -> str:
             )
         else:
             cells = f"<td>{num(d['media_real'])}</td>" + "".join(
-                f"<td>{num(by_k.get(k))}</td>" for k in range(2, 8)
+                error_cell(by_k.get(k)) for k in range(2, 8)
             )
         rows.append(
             f'<tr><th scope="row">{escape(day_name(d["dia"]))}</th>{cells}</tr>'
@@ -259,7 +304,8 @@ def errors_section(errors: dict[str, Any] | None) -> str:
     return (
         tiles + '<div class="scroll"><table class="grid-table"><caption>Error absoluto'
         " medio (MAE) de cada día, en €/MWh, según con cuántos días de antelación"
-        " se emitió la previsión. Los últimos días, primero.</caption>"
+        " se emitió la previsión. Debajo, el de la ingenua semanal cuando no es el"
+        " mismo. Los últimos días, primero.</caption>"
         '<thead><tr><th scope="col">Día</th><th scope="col">Precio medio real</th>'
         f"{head}</tr></thead><tbody>{''.join(rows)}</tbody></table></div>"
     )
@@ -373,6 +419,7 @@ def render_page(
             f" Madrid), para los días {escape(day_name(forecast['dias'][0]['dia']))}"
             f" a {escape(day_name(forecast['dias'][-1]['dia']))}.</p>"
             + chart(forecast)
+            + rules_note(forecast)
             + gaps_note(forecast)
             + "<details><summary>Ver la tabla, hora a hora</summary>"
             + forecast_table(forecast)
@@ -400,9 +447,12 @@ Sin esconder los días malos.</p>
 
 <section>
 <h2>La previsión vigente</h2>
-<p>De momento es la <strong>previsión ingenua semanal</strong>: cada hora vale lo que
-valió la misma hora del mismo día de la semana anterior. Es la referencia del campo
-y el listón que tienen que batir los modelos que vienen después.</p>
+<p>Es la <strong>ingenua con calendario</strong>: cada hora vale lo que valió la
+misma hora del mismo día de la semana anterior, salvo con los festivos nacionales.
+Si el día previsto es festivo y el de hace una semana no, ese precio por 0,85; si el
+de hace una semana fue festivo y el previsto no, el del mismo día de hace dos
+semanas. La referencia sigue siendo la <strong>ingenua semanal</strong>, sin tratar
+los festivos: es la del campo, y el listón que tienen que batir los modelos.</p>
 {body}
 </section>
 
@@ -410,8 +460,10 @@ y el listón que tienen que batir los modelos que vienen después.</p>
 <h2>El error de cada día</h2>
 {errors_section(errors)}
 <p class="meta">El rMAE divide el MAE de la previsión publicada entre el de la
-ingenua sobre los mismos días. Hoy la previsión publicada es la ingenua, así que vale
-1 por construcción: ese 1 es el listón que tiene que bajar el primer modelo.</p>
+ingenua semanal emitida el mismo día, sobre las mismas previsiones. Por debajo de 1,
+la publicada se equivoca menos. Antes de la v0.2.0 la publicada era la ingenua
+semanal (1 por construcción), y la de calendario solo cambia los días con festivos:
+el rMAE se aleja de 1 poco a poco.</p>
 </section>
 
 <section>
@@ -425,7 +477,10 @@ de 23 y 25 horas.</li>
 marca en vez de rellenarlo.</li>
 <li>Cada previsión se guarda una sola vez, el día que se emite, y no se toca más:
 el historial del repositorio dice cuándo se publicó cada una.</li>
-<li>Los datos, en JSON: <a href="/api/prevision">la previsión vigente</a> y
+<li>Los festivos nacionales, los de las 15 comunidades peninsulares, salen del
+BOE.</li>
+<li>Los datos, en JSON: <a href="/api/prevision">la previsión vigente</a>,
+<a href="/api/ingenua">la ingenua semanal del mismo día</a> y
 <a href="/api/errores">los errores</a>.</li>
 </ul>
 </section>
@@ -453,6 +508,14 @@ def index() -> str:
 @app.get("/api/prevision")
 def api_forecast() -> dict[str, Any]:
     doc = latest_forecast(folder())
+    if doc is None:
+        raise HTTPException(404, "Todavía no hay ninguna previsión publicada")
+    return doc
+
+
+@app.get("/api/ingenua")
+def api_naive() -> dict[str, Any]:
+    doc = latest_naive(folder())
     if doc is None:
         raise HTTPException(404, "Todavía no hay ninguna previsión publicada")
     return doc

@@ -373,14 +373,18 @@ ya se escribe con fecha D+1.
 `schedule` de GitHub no garantiza la hora. Aquel día llegó con 5-7 h de
 retraso, y por eso el archivador lo lanza cron-job.org. `publicar` se
 dejó solo con el `schedule`. Puede que influyera que el `cron` se acababa
-de añadir (el PR se fusionó a las 16:36), pero eso no está comprobado. Lo
-dirá la ejecución de las 18:15 del 16.
+de añadir (el PR se fusionó a las 16:36). No llegó a saberse: el 16, la
+ejecución de las 18:15 la lanzó cron-job.org (ver el arreglo), y a las
+18:20 el `schedule` de esa hora aún no había salido. Para el arreglo da
+igual.
 
 **Arreglo.** Dos trabajos en cron-job.org, a las 18:15 y a las 20:45 de
 Madrid, que lanzan `publicar` por la API, igual que el archivador. Los
 `schedule` se quedan de respaldo. Dos lanzamientos seguidos no hacen daño:
 la previsión se escribe una sola vez al día y `concurrency` las pone en
-fila.
+fila. Probado el 16: el trabajo de las 18:15 lanzó `publicar` a las
+18:15:25, que salió en verde en 30 s, y el primer error se guardó a las
+18:15:50 (`97c938f`).
 
 **Lo que podía haberse roto:**
 
@@ -397,3 +401,35 @@ fila.
   el vie 18; el 1 ene copia el 25 dic; el mié 6 ene, el 30 dic; y el vie 8
   ene, el 1 ene. Saldrá un error grande esos días, y es lo que hace la
   referencia.
+
+## 16/12/2026 · v0.2.0: la ingenua con calendario (PR #18)
+
+**Qué se hizo.** El PR #18, fusionado con *squash* a las 16:06 (`0c7d27b`),
+con la CI en verde. La primera publicación, a mano desde *Run workflow* a
+las 16:07 (`7459d28`): `publicado/calendario/2026-12-16.json`, versión
+0.2.0, del vie 18 al mié 23, los seis días con la regla semanal, porque no
+hay festivos nacionales en esa semana. Sale igual que la semanal del 16,
+que no se tocó. La página, en v0.2.0 y con «ingenua con calendario», y
+`/api/ingenua` da la semanal. La etiqueta `v0.2.0` apunta a `0c7d27b`, y
+la *release* se publicó a las 16:14. A las 18:15, cron-job.org lanzó
+`publicar` y salió el primer error (`97c938f`): el jue 17, previsto el 15 a
+dos días, con un MAE de 15,34 €/MWh y un rMAE de 1,000.
+
+**Qué se rompió.** Nada.
+
+**Lo que podía haberse roto:**
+
+- **`errores.json` cambia de forma:** cada previsión lleva `metodo` y
+  `mae_ingenua`, y el resumen lleva `mae_ingenua` y el rMAE con tres
+  decimales. Solo lo lee la página, que cambió en el mismo PR. Quien lea
+  `/api/errores` con la forma de la v0.1.0 se rompe.
+- **Hasta el 24 dic, las dos dan lo mismo:** el rMAE sale 1,000 por
+  construcción. La primera previsión que se separa de la semanal es la del
+  vie 18 (el 25 dic, ×0,85 sobre el 18), y su error sale el 24 dic a las
+  18:15.
+- **Los festivos de 2028:** la migración 0005 llega hasta 2027. Sin la de
+  2028, la previsión del 25 dic 2027 deja el 1 ene 2028 sin prever, con el
+  motivo, y `publicar` sale en rojo.
+- **La hora del bot:** entre las 18:10 y las 18:25 y entre las 20:40 y las
+  20:55, el bot escribe en `main`. Si se fusiona a esas horas, una de las
+  dos escrituras choca. Se fusionó a las 16:06.

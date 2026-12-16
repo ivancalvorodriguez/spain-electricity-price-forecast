@@ -11,6 +11,9 @@ semana anterior) con los festivos nacionales tratados: un festivo que copia un
 laborable vale ×0,85, y un laborable que copiaría un festivo copia el de hace
 dos semanas. La ingenua semanal se sigue publicando al lado y es la referencia
 del rMAE.
+La página enseña todo lo previsto contra lo real, desde la primera
+previsión: semana a semana, cualquier día hora a hora, cada mes en un mapa de
+calor y los peores días (desde la v0.3.0).
 Lo que falta del párrafo de arriba (LEAR, el modelo con intervalos y el test
 de Diebold-Mariano) llega en las versiones siguientes; la 1.0, cuando lo
 cumpla entero. Los cambios de cada versión, en [`CHANGELOG.md`](CHANGELOG.md).
@@ -187,10 +190,18 @@ página sirve esos ficheros: no consulta la base.
   llega el correo.
 - **El error**, `publicado/errores.json`: para cada día previsto con el
   precio completo, el MAE de cada previsión publicada que lo cubría, por
-  horizonte, y el de la ingenua semanal emitida el mismo día (`mae_ingenua`).
-  La publicada es la de calendario y, antes de la v0.2.0, la semanal. El
-  resumen da el rMAE: el MAE de la publicada entre el de la semanal, sobre
-  las mismas previsiones. Un día sin previsión sale como hueco del sistema.
+  horizonte y con su versión, y el de la ingenua semanal emitida el mismo día
+  (`mae_ingenua`). La publicada es la de calendario y, antes de la v0.2.0, la
+  semanal. El resumen da el rMAE: el MAE de la publicada entre el de la
+  semanal, sobre las mismas previsiones. También el error de cada semana
+  (`semanas`), desde cuándo se publica cada versión (`versiones`) y los diez
+  peores días (`peores`). Un día sin previsión sale como hueco del sistema.
+- **El detalle hora a hora**, `publicado/errores/<AAAA-MM>.json` (desde la
+  v0.3.0): el precio real de cada hora y lo que previó cada previsión
+  publicada (`precios`), y la ingenua semanal si previó otra cosa
+  (`ingenua`). Un fichero por mes, para que el resumen no crezca sin fin.
+- **Nada se recorta:** los errores se rehacen enteros en cada ejecución, desde
+  la primera previsión, y la página enseña todo el histórico.
 - **Solo con el precio de OMIE**, que se puede publicar citando la fuente; el
   de ESIOS no se publica en bruto (reglas 4 y 6), así que no entra aquí.
 
@@ -350,7 +361,9 @@ El plan gratuito tiene 512 MB de memoria y 0,1 CPU, y se apaga a los 15
 minutos sin tráfico: la primera visita después tarda alrededor de un minuto.
 Para una página que lee ficheros precalculados es asumible.
 
-La página (`/`) y sus datos (`/api/prevision` y `/api/errores`) salen de
+La página (`/`, con `?dia=AAAA-MM-DD`, `?mes=AAAA-MM` y `?h=2` a `7` para
+moverse por el histórico) y sus datos (`/api/prevision`, `/api/ingenua`,
+`/api/errores` y `/api/errores/AAAA-MM`) salen de
 `publicado/`, que va dentro de la imagen: cada publicación diaria es también
 un despliegue, que lanza el workflow `publicar`.
 

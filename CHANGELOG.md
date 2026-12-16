@@ -5,6 +5,28 @@ empiece por 0, el sistema está en construcción: la 1.0 llegará cuando cumpla
 entero el párrafo del README (bate a la ingenua, se compara con LEAR con
 Diebold-Mariano y publica intervalos evaluados).
 
+## 0.3.0 · 16 dic 2026
+
+Todo lo previsto contra lo real, desde la primera previsión: los días malos se
+quedan a la vista aunque las versiones nuevas acierten más.
+
+- **Semana a semana:** el MAE de cada semana, el de la publicada y el de la
+  ingenua semanal, con una marca donde empieza cada versión.
+- **Un día cualquiera, hora a hora** (`/?dia=AAAA-MM-DD&h=2`): el precio
+  real, el previsto con la antelación que se elija (de D+2 a D+7) y la
+  ingenua semanal si previó otra cosa, con la zona entre lo real y lo previsto
+  sombreada. Debajo, el sesgo del día y la peor hora.
+- **El mes en un mapa de calor** (`/?mes=AAAA-MM`): una columna por día y una
+  fila por hora, en azul si previó más barato y en rojo si más caro, con la
+  media de cada hora del mes. Cada columna lleva a su día. Y la tabla del
+  error de cada día del mes (antes, solo los últimos 14 días).
+- **Los peores días** de todo el histórico, con su versión.
+- **`errores.json` se queda en resumen:** sin las horas, y con `version` en
+  cada previsión, `semanas`, `versiones`, `peores` y `meses`. El detalle hora
+  a hora, lo real y lo previsto, va en `publicado/errores/<AAAA-MM>.json`, un
+  fichero por mes (`/api/errores/AAAA-MM`): así el resumen no crece sin fin y
+  solo cambia el fichero del mes en curso.
+
 ## 0.2.0 · 16 dic 2026
 
 La primera previsión que no es la referencia: la ingenua, pero no tanto.

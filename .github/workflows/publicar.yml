@@ -8,6 +8,8 @@ on:
     # Hora de Madrid. El archivador carga el precio de mañana a las 17:29; la segunda,
     # por si la primera no se lanza o el archivador llega tarde. Una previsión se
     # escribe una sola vez al día: la segunda ejecución solo añade errores nuevos.
+    # Quien lanza a su hora es cron-job.org, por workflow_dispatch, a las mismas horas:
+    # estos schedule son el respaldo, porque GitHub los retrasa (13-15 h el 15/12).
     - cron: "15 18 * * *"
       timezone: "Europe/Madrid"
     - cron: "45 20 * * *"

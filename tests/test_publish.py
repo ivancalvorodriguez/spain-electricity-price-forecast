@@ -14,6 +14,7 @@ import psycopg
 import pytest
 from conftest import omie_text
 
+from epf_spain import __version__
 from epf_spain.ingest import load_file
 from epf_spain.madrid import MADRID, clock, hours_in_day, hours_of_day
 from epf_spain.naive import (
@@ -25,8 +26,19 @@ from epf_spain.naive import (
     naive_calendar,
     naive_weekly,
 )
-from epf_spain.publish import errors_doc, forecast_doc, main, model_doc
-from epf_spain.web import latest_forecast, num, render_page, ticks
+from epf_spain.publish import errors_doc, errors_docs, forecast_doc, main, model_doc
+from epf_spain.web import (
+    View,
+    choose,
+    hour_errors,
+    latest_forecast,
+    num,
+    read_month,
+    render_page,
+    signed,
+    ticks,
+    tone,
+)
 
 
 def flat(day: date, price: Callable[[int], float]) -> Hourly:
@@ -275,11 +287,14 @@ def test_the_error_once_the_real_price_is_known(
             "emitida": "2026-12-15",
             "horizonte": 2,
             "metodo": "ingenua con calendario",
+            "version": __version__,
             "mae": 70.0,
             "mae_ingenua": 70.0,
         }
     ]
     assert day18["previsiones"][0]["mae"] == 70.0
+    # El resumen ya no lleva las horas: van en el detalle del mes
+    assert "real" not in day17
     assert errors["resumen"] == {
         "dias_con_error": 2,
         "previsiones_evaluadas": 2,
@@ -300,6 +315,33 @@ def test_the_error_once_the_real_price_is_known(
             "2026-12-15.json",
             "2026-12-17.json",
         ]
+    assert errors["meses"] == ["2026-12"]
+    assert errors["semanas"] == [
+        {
+            "semana": "2026-W51",
+            "desde": "2026-12-14",
+            "previsiones": 2,
+            "mae": 70.0,
+            "mae_ingenua": 70.0,
+            "rmae": 1.0,
+        }
+    ]
+    assert errors["versiones"] == [{"version": __version__, "desde": "2026-12-15"}]
+    assert [(w["dia"], w["horizonte"]) for w in errors["peores"]] == [
+        ("2026-12-17", 2),
+        ("2026-12-18", 3),
+    ]
+    month = read(published / "errores" / "2026-12.json")
+    assert month["mes"] == "2026-12"
+    detail17 = month["dias"][0]
+    assert detail17["real"][0] == {
+        "inicio": "2026-12-16T23:00:00Z",
+        "hora": "00:00",
+        "precio": 170.0,
+    }
+    item = detail17["previsiones"][0]
+    assert item["precios"][:2] == [100.0, 101.0] and len(item["precios"]) == 24
+    assert item["ingenua"] is None  # la misma que la publicada: no se repite
 
 
 def test_before_the_price_of_tomorrow_the_errors_stop_today(
@@ -389,6 +431,7 @@ def test_the_rmae_compares_the_published_with_the_weekly() -> None:
             "emitida": "2026-12-19",
             "horizonte": 6,
             "metodo": "ingenua semanal",
+            "version": "",
             "mae": 20.0,
             "mae_ingenua": 20.0,
         },
@@ -396,6 +439,7 @@ def test_the_rmae_compares_the_published_with_the_weekly() -> None:
             "emitida": "2026-12-18",
             "horizonte": 7,
             "metodo": "ingenua con calendario",
+            "version": "",
             "mae": 10.0,
             "mae_ingenua": 40.0,
         },
@@ -437,7 +481,7 @@ def test_a_day_without_forecast_is_published_as_a_gap() -> None:
     assert ok["previsiones"][0]["mae"] == 6.0
     assert unknown == {
         "dia": "2026-12-22",
-        "real": None,
+        "media_real": None,
         "motivo": "el precio de OMIE de ese día está incompleto",
     }
     assert errors["resumen"]["dias_con_error"] == 1
@@ -484,7 +528,6 @@ def test_the_page_with_errors() -> None:
         "dias": [
             {
                 "dia": "2026-12-17",
-                "real": [],
                 "media_real": 1234.5,
                 "previsiones": [{"emitida": "2026-12-15", "horizonte": 2, "mae": 7.0}],
             }
@@ -519,7 +562,6 @@ def test_the_page_shows_the_weekly_error_when_it_differs() -> None:
         "dias": [
             {
                 "dia": "2026-12-25",
-                "real": [],
                 "media_real": 100.0,
                 "previsiones": [
                     {
@@ -539,7 +581,7 @@ def test_the_page_shows_the_weekly_error_when_it_differs() -> None:
         ],
     }
     html = render_page(None, errors)
-    assert "<td>20,00</td>" in html  # la misma: una sola cifra
+    assert ">20,00</a></td>" in html  # la misma: una sola cifra
     assert "ingenua 40,00" in html
     assert "0,500" in html
 
@@ -574,3 +616,132 @@ def test_issued_time_is_madrid() -> None:
     doc = sample_forecast()
     assert doc["emitida_en"] == "2026-12-15T17:15:00Z"
     assert datetime.fromisoformat(doc["emitida_en"]).tzinfo == UTC
+
+
+# --- Todo el histórico, contra lo real (v0.3.0) -------------------------------------
+
+
+def christmas_history() -> tuple[dict, dict]:
+    """Emitida el 18 dic, de D+2 (el 20) a D+7 (el 25, festivo), con el precio real
+    de todos esos días."""
+    hourly: Hourly = {}
+    for d in days(date(2026, 12, 11), date(2026, 12, 25)):
+        hourly |= flat(d, lambda n, d=d: 10 * d.day + n)
+    holidays = {
+        d: d == date(2026, 12, 25) for d in days(date(2026, 11, 1), date(2026, 12, 31))
+    }
+    issued = date(2026, 12, 18)
+    weekly = [forecast_doc(issued, at(issued), hourly)]
+    models = [model_doc(issued, at(issued), hourly, holidays)]
+    errors, months = errors_docs(weekly, hourly, date(2026, 12, 25), models)
+    return errors, months["2026-12"]
+
+
+def test_the_month_detail_keeps_every_hour() -> None:
+    errors, month = christmas_history()
+    assert errors["meses"] == ["2026-12"]
+    by_day = {d["dia"]: d for d in month["dias"]}
+    # El 20 copia el 13: 130 + h frente a 200 + h
+    sunday = by_day["2026-12-20"]["previsiones"][0]
+    assert sunday["horizonte"] == 2
+    assert sunday["precios"][0] == 130.0 and sunday["ingenua"] is None
+    # El 25, festivo: la publicada (×0,85) y la semanal no coinciden, y van las dos
+    christmas_day = by_day["2026-12-25"]["previsiones"][0]
+    assert christmas_day["precios"][0] == 153.0
+    assert christmas_day["ingenua"][0] == 180.0
+    assert by_day["2026-12-25"]["real"][0]["precio"] == 250.0
+    # El peor día, Navidad, que se queda en la lista
+    assert (errors["peores"][0]["dia"], errors["peores"][0]["horizonte"]) == (
+        "2026-12-25",
+        7,
+    )
+    assert errors["versiones"] == [{"version": __version__, "desde": "2026-12-18"}]
+
+
+def test_an_empty_week_is_kept_as_a_gap() -> None:
+    def issue(issued: str, day: date, version: str) -> dict:
+        return {
+            "emitida": issued,
+            "version": version,
+            "dias": [
+                {"dia": day.isoformat(), "horizonte": 2, "horas": day_hours(day, 90)}
+            ],
+        }
+
+    first, last = date(2026, 12, 1), date(2026, 12, 15)
+    hourly = flat(first, lambda n: 100) | flat(last, lambda n: 100)
+    weekly = [issue("2026-11-29", first, "0.1.0"), issue("2026-12-13", last, "0.2.0")]
+    errors = errors_doc(weekly, hourly, last)
+    assert [(w["semana"], w["previsiones"], w["mae"]) for w in errors["semanas"]] == [
+        ("2026-W49", 1, 10.0),
+        ("2026-W50", 0, None),
+        ("2026-W51", 1, 10.0),
+    ]
+    assert errors["versiones"] == [
+        {"version": "0.1.0", "desde": "2026-11-29"},
+        {"version": "0.2.0", "desde": "2026-12-13"},
+    ]
+    html = render_page(None, errors)
+    assert "Semana a semana" in html and 'class="version"' in html
+    assert ">v0.2.0</text>" in html
+
+
+def test_the_page_shows_any_day_and_the_month() -> None:
+    errors, month = christmas_history()
+    view = View("2026-12-25", "2026-12", 7, month, month)
+    html = render_page(None, errors, view=view)
+    # El día, con lo real, lo previsto, la zona entre los dos y la semanal
+    assert "Un día, hora a hora: vie 25 dic 2026" in html
+    assert 'class="area"' in html and 'class="real"' in html
+    assert "ingenua semanal" in html and "la peor hora" in html
+    assert 'aria-current="true">D+7' in html
+    # El mes: el 25 a D+7 previó muy barato (153 + 0,85·h frente a 250 + h)
+    assert 'class="heat"' in html and 'class="hn4"' in html
+    assert "/?dia=2026-12-25&amp;mes=2026-12&amp;h=7#dia" in html
+    # Los peores días, con su enlace a cada uno
+    assert "Los peores días" in html
+    assert "esios" not in html.lower()
+
+
+def test_what_is_seen_falls_back_to_the_last_day() -> None:
+    errors, _ = christmas_history()
+    assert choose(errors, None, None, 2) == ("2026-12-25", "2026-12", 2)
+    assert choose(errors, "../../etc", "2099-01-01", 9) == (
+        "2026-12-25",
+        "2026-12",
+        2,
+    )
+    assert choose(errors, None, "2026-12-21", 3) == ("2026-12-21", "2026-12", 3)
+    assert choose(None, "2026-12", "2026-12-21", 3) == (None, None, 3)
+
+
+def test_a_month_is_only_read_by_its_name(tmp_path: Path) -> None:
+    (tmp_path / "errores").mkdir()
+    (tmp_path / "errores" / "2026-12.json").write_text('{"mes": "2026-12"}')
+    assert read_month(tmp_path, "2026-12") == {"mes": "2026-12"}
+    assert read_month(tmp_path, "2027-01") is None
+    assert read_month(tmp_path, "../errores/2026-12") is None
+
+
+def test_error_colours_and_signs() -> None:
+    assert [tone(v) for v in (4.99, -4.99, 5, -14.9, 30, -60, 200)] == [
+        "h0",
+        "h0",
+        "hp1",
+        "hn1",
+        "hp3",
+        "hn4",
+        "hp4",
+    ]
+    assert (signed(51.66), signed(-3.2), signed(0.001)) == ("+51,66", "−3,20", "0,00")
+    # Las dos 02:00 del día de 25 horas, en una casilla: su media
+    day = {
+        "real": [
+            {"hora": "01:00", "precio": 10.0},
+            {"hora": "02:00", "precio": 10.0},
+            {"hora": "02:00 (2.ª)", "precio": 20.0},
+        ],
+        "previsiones": [{"horizonte": 2, "precios": [10.0, 16.0, 20.0]}],
+    }
+    assert hour_errors(day, 2) == {1: 0.0, 2: 3.0}
+    assert hour_errors(day, 3) is None

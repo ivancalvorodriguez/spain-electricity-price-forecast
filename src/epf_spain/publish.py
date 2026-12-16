@@ -11,12 +11,21 @@ en una carpeta, la `publicado/` del repo, que sirve la página:
 - `calendario/<D>.json`: la ingenua con calendario emitida el día D, la previsión
   publicada desde la v0.2.0, con la misma regla de una sola vez. Cada
   día dice qué copia y por qué.
-- `errores.json`: para cada día previsto cuyo precio ya se conoce, el precio real y
-  el error de cada previsión publicada que lo cubría (MAE, en €/MWh) y el de la
-  ingenua semanal emitida el mismo día, con el resumen y el rMAE. La publicada es la
-  de `calendario/` si existe para ese día de emisión y, si no (antes de la v0.2.0),
-  la ingenua semanal. Se rehace entero en cada ejecución a partir de las previsiones
-  guardadas: solo cambia si hay algo nuevo.
+- `errores.json`: el resumen de todo el histórico. Para cada día previsto cuyo
+  precio ya se conoce, su precio medio real y el error de cada previsión publicada
+  que lo cubría (MAE, en €/MWh), con su versión, y el de la ingenua semanal emitida
+  el mismo día. Además, el resumen con el rMAE, el error de cada semana, cuándo
+  empezó cada versión y los peores días (de cada uno, su peor previsión). La
+  publicada es la de `calendario/` si existe para ese día de emisión y, si no (antes
+  de la v0.2.0), la ingenua semanal.
+- `errores/<AAAA-MM>.json`: el detalle de cada mes, hora a hora: el precio real y lo
+  que previó cada previsión publicada (y la ingenua semanal, si previó otra cosa).
+  Desde la v0.3.0. Un fichero por mes para que el resumen no crezca sin fin: solo
+  cambia el del mes en curso.
+
+Los errores se rehacen enteros en cada ejecución a partir de las previsiones
+guardadas, y un fichero solo se escribe si cambia. **Todo el histórico se queda a la
+vista, también los días malos**: nada de lo publicado se borra ni se reescribe.
 
 Solo usa OMIE, que permite publicar su precio citando la fuente; nunca el precio de
 ESIOS, que no se puede publicar en bruto (reglas 4 y 6). Y nada de la API: lo que
@@ -68,6 +77,8 @@ UNIT = "EUR/MWh"
 FORECASTS = "previsiones"
 MODELS = "calendario"
 ERRORS = "errores.json"
+ERRORS_BY_MONTH = "errores"
+WORST = 10  # los peores días del histórico, en el resumen
 
 # El precio horario de OMIE: la media de los cuartos de cada hora UTC, con la última
 # versión de cada cuarto, y solo las horas completas (cuatro cuartos, o el precio
@@ -217,9 +228,229 @@ def _day_from(hours: list[dict[str, Any]]) -> Day:
     ]
 
 
-def _by_issue(docs: list[dict[str, Any]]) -> dict[tuple[str, int], dict]:
-    """Cada día previsto de unas previsiones, por (día de emisión, horizonte)."""
-    return {(doc["emitida"], e["horizonte"]): e for doc in docs for e in doc["dias"]}
+def _by_issue(docs: list[dict[str, Any]]) -> dict[tuple[str, int], tuple[str, dict]]:
+    """Cada día previsto de unas previsiones, por (día de emisión, horizonte), con la
+    versión que lo previó."""
+    return {
+        (doc["emitida"], e["horizonte"]): (doc.get("version", ""), e)
+        for doc in docs
+        for e in doc["dias"]
+    }
+
+
+def _aligned(forecast: Day, actual: Day) -> list[float | None]:
+    """Lo previsto para cada hora del día real, en su orden."""
+    by_moment = dict(forecast)
+    return [float(cents(by_moment[m])) if m in by_moment else None for m, _ in actual]
+
+
+@dataclass
+class Scored:
+    """Una previsión publicada con su error."""
+
+    day: date
+    issued: str
+    k: int
+    method: str
+    version: str
+    error: Decimal
+    naive_error: Decimal | None
+
+
+def _mean(values: list[Decimal]) -> float | None:
+    return float(cents(sum(values, Decimal()) / len(values))) if values else None
+
+
+def _naive_errors(pairs: list[Scored]) -> list[Decimal]:
+    return [s.naive_error for s in pairs if s.naive_error is not None]
+
+
+def _ratio(pairs: list[Scored]) -> float | None:
+    """El rMAE: el cociente de las sumas, sobre las mismas previsiones."""
+    published = sum((s.error for s in pairs), Decimal())
+    reference = sum((s.naive_error or Decimal() for s in pairs), Decimal())
+    return (
+        float((published / reference).quantize(Decimal("0.001"))) if reference else None
+    )
+
+
+def _meta(s: Scored) -> dict[str, Any]:
+    return {
+        "emitida": s.issued,
+        "horizonte": s.k,
+        "metodo": s.method,
+        "version": s.version,
+        "mae": float(cents(s.error)),
+        "mae_ingenua": (
+            float(cents(s.naive_error)) if s.naive_error is not None else None
+        ),
+    }
+
+
+def _weeks(scored: list[Scored], first: date, last: date) -> list[dict[str, Any]]:
+    """El error de cada semana (de lunes a domingo, la del día previsto), de la primera
+    a la última, también las que no tienen ninguno: el hueco se ve."""
+    out = []
+    monday = first - timedelta(days=first.weekday())
+    while monday <= last:
+        sunday = monday + timedelta(days=6)
+        week = [s for s in scored if monday <= s.day <= sunday]
+        pairs = [s for s in week if s.naive_error is not None]
+        year, number, _ = monday.isocalendar()
+        out.append(
+            {
+                "semana": f"{year}-W{number:02d}",
+                "desde": monday.isoformat(),
+                "previsiones": len(week),
+                "mae": _mean([s.error for s in week]),
+                "mae_ingenua": _mean(_naive_errors(pairs)),
+                "rmae": _ratio(pairs),
+            }
+        )
+        monday += timedelta(days=7)
+    return out
+
+
+def _versions(
+    forecasts: list[dict[str, Any]], models: list[dict[str, Any]]
+) -> list[dict[str, str]]:
+    """Desde qué día de emisión se publicó cada versión."""
+    published = {d["emitida"]: d for d in forecasts} | {d["emitida"]: d for d in models}
+    out: list[dict[str, str]] = []
+    for issued in sorted(published):
+        version = published[issued].get("version", "")
+        if version and (not out or out[-1]["version"] != version):
+            out.append({"version": version, "desde": issued})
+    return out
+
+
+def errors_docs(
+    forecasts: list[dict[str, Any]],
+    hourly: Hourly,
+    last: date,
+    models: list[dict[str, Any]] | None = None,
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+    """El error de cada día previsto, desde el primero hasta `last`: el resumen
+    (`errores.json`) y el detalle hora a hora de cada mes (`errores/<AAAA-MM>.json`).
+
+    `forecasts` son las ingenuas semanales; `models`, las ingenuas con calendario. La
+    publicada de cada día de emisión es la de `models` si la hay y, si no, la ingenua.
+    Un día aparece aunque no tenga previsión (un hueco del sistema, que también se
+    publica) o aunque su precio real esté incompleto (sin error, con el motivo).
+    """
+    models = models or []
+    naive = _by_issue(forecasts)
+    model = _by_issue(models)
+    issued_models = {doc["emitida"] for doc in models}
+    by_day: dict[date, list[tuple[str, int, str, str, Day, Day | None]]] = {}
+    for (issued, k), (version, entry) in naive.items():
+        method = METHOD
+        if issued in issued_models:
+            method = MODEL
+            version, entry = model[issued, k]
+        if entry["horas"] is None:
+            continue
+        reference = naive[issued, k][1]["horas"]
+        by_day.setdefault(date.fromisoformat(entry["dia"]), []).append(
+            (
+                issued,
+                k,
+                method,
+                version,
+                _day_from(entry["horas"]),
+                _day_from(reference) if reference is not None else None,
+            )
+        )
+    covered = [date.fromisoformat(e["dia"]) for _, e in naive.values()]
+    summary_days: list[dict[str, Any]] = []
+    detail: dict[str, list[dict[str, Any]]] = {}
+    scored: list[Scored] = []
+    first = min(covered) if covered else last + timedelta(days=1)
+    day = first
+    while day <= last:
+        actual = day_prices(hourly, day)
+        if actual is None:
+            motive = "el precio de OMIE de ese día está incompleto"
+            summary_days.append(
+                {"dia": day.isoformat(), "media_real": None, "motivo": motive}
+            )
+            detail.setdefault(day.isoformat()[:7], []).append(
+                {"dia": day.isoformat(), "real": None, "motivo": motive}
+            )
+            day += timedelta(days=1)
+            continue
+        mean_real = float(cents(sum(p for _, p in actual) / len(actual)))
+        items, full = [], []
+        for issued, k, method, version, forecast, reference in sorted(
+            by_day.get(day, []), key=lambda f: f[1]
+        ):
+            s = Scored(
+                day,
+                issued,
+                k,
+                method,
+                version,
+                mae(forecast, actual),
+                mae(reference, actual) if reference is not None else None,
+            )
+            scored.append(s)
+            items.append(_meta(s))
+            prices = _aligned(forecast, actual)
+            weekly = _aligned(reference, actual) if reference is not None else None
+            full.append(
+                _meta(s)
+                | {"precios": prices, "ingenua": weekly if weekly != prices else None}
+            )
+        summary_days.append(
+            {"dia": day.isoformat(), "media_real": mean_real, "previsiones": items}
+        )
+        detail.setdefault(day.isoformat()[:7], []).append(
+            {
+                "dia": day.isoformat(),
+                "real": _hours(actual),
+                "media_real": mean_real,
+                "previsiones": full,
+            }
+        )
+        day += timedelta(days=1)
+
+    pairs = [s for s in scored if s.naive_error is not None]
+    summary = {
+        "dias_con_error": sum(1 for d in summary_days if d.get("previsiones")),
+        "previsiones_evaluadas": len(scored),
+        "mae": _mean([s.error for s in scored]),
+        # Sobre las mismas previsiones, la publicada y la ingenua semanal emitida el
+        # mismo día: el MAE de la ingenua y el rMAE, su cociente. Antes de la v0.2.0 la
+        # publicada era la ingenua (1 por construcción); con calendario, solo cambia
+        # en los días con festivos. Es el listón de LEAR.
+        "mae_ingenua": _mean(_naive_errors(pairs)),
+        "rmae": _ratio(pairs),
+        "mae_por_horizonte": {
+            str(k): _mean([s.error for s in scored if s.k == k]) for k in HORIZONS
+        },
+    }
+    head = {"metodo": MODEL, "referencia": METHOD, "fuente": SOURCE, "unidad": UNIT}
+    # Los peores días: de cada uno, su peor previsión (la ingenua prevé igual a D+2
+    # que a D+7, y si no, la lista sería el mismo día seis veces)
+    by_worst: dict[date, Scored] = {}
+    for s in scored:
+        if s.day not in by_worst or s.error > by_worst[s.day].error:
+            by_worst[s.day] = s
+    worst = sorted(by_worst.values(), key=lambda s: (-s.error, s.day))[:WORST]
+    errors = head | {
+        "hasta": last.isoformat(),
+        "resumen": summary,
+        "semanas": _weeks(scored, first, last) if scored else [],
+        "versiones": _versions(forecasts, models),
+        "peores": [{"dia": s.day.isoformat()} | _meta(s) for s in worst],
+        "meses": sorted(detail),
+        "dias": summary_days,
+    }
+    months = {
+        month: head | {"mes": month, "dias": entries}
+        for month, entries in detail.items()
+    }
+    return errors, months
 
 
 def errors_doc(
@@ -227,103 +458,9 @@ def errors_doc(
     hourly: Hourly,
     last: date,
     models: list[dict[str, Any]] | None = None,
-) -> dict:
-    """El error de cada día previsto, desde el primero hasta `last`.
-
-    `forecasts` son las ingenuas semanales; `models`, las ingenuas con calendario. La
-    publicada de cada día de emisión es la de `models` si la hay y, si no, la ingenua.
-    Un día aparece aunque no tenga previsión (un hueco del sistema, que también se
-    publica) o aunque su precio real esté incompleto (sin error, con el motivo).
-    """
-    naive = _by_issue(forecasts)
-    model = _by_issue(models or [])
-    issued_models = {doc["emitida"] for doc in models or []}
-    by_day: dict[date, list[tuple[str, int, str, Day, Day | None]]] = {}
-    for (issued, k), entry in naive.items():
-        method = METHOD
-        if issued in issued_models:
-            method, entry = MODEL, model[issued, k]
-        if entry["horas"] is None:
-            continue
-        reference = naive[issued, k]["horas"]
-        by_day.setdefault(date.fromisoformat(entry["dia"]), []).append(
-            (
-                issued,
-                k,
-                method,
-                _day_from(entry["horas"]),
-                _day_from(reference) if reference is not None else None,
-            )
-        )
-    covered = [date.fromisoformat(e["dia"]) for e in naive.values()]
-    days: list[dict[str, Any]] = []
-    errors: list[tuple[int, Decimal]] = []  # (horizonte, MAE) de la publicada
-    pairs: list[
-        tuple[Decimal, Decimal]
-    ] = []  # (publicada, ingenua), mismas previsiones
-    day = min(covered) if covered else last + timedelta(days=1)
-    while day <= last:
-        entry: dict[str, Any] = {"dia": day.isoformat()}
-        actual = day_prices(hourly, day)
-        if actual is None:
-            entry["real"] = None
-            entry["motivo"] = "el precio de OMIE de ese día está incompleto"
-        else:
-            entry["real"] = _hours(actual)
-            entry["media_real"] = float(cents(sum(p for _, p in actual) / len(actual)))
-            entry["previsiones"] = []
-            for issued, k, method, forecast, reference in sorted(
-                by_day.get(day, []), key=lambda f: f[1]
-            ):
-                error = mae(forecast, actual)
-                errors.append((k, error))
-                item: dict[str, Any] = {
-                    "emitida": issued,
-                    "horizonte": k,
-                    "metodo": method,
-                    "mae": float(cents(error)),
-                    "mae_ingenua": None,
-                }
-                if reference is not None:
-                    naive_error = mae(reference, actual)
-                    pairs.append((error, naive_error))
-                    item["mae_ingenua"] = float(cents(naive_error))
-                entry["previsiones"].append(item)
-        days.append(entry)
-        day += timedelta(days=1)
-
-    def mean(values: list[Decimal]) -> float | None:
-        return float(cents(sum(values, Decimal()) / len(values))) if values else None
-
-    published = sum((p for p, _ in pairs), Decimal())
-    reference_total = sum((r for _, r in pairs), Decimal())
-    summary = {
-        "dias_con_error": sum(1 for d in days if d.get("previsiones")),
-        "previsiones_evaluadas": len(errors),
-        "mae": mean([e for _, e in errors]),
-        # Sobre las mismas previsiones, la publicada y la ingenua semanal emitida el
-        # mismo día: el MAE de la ingenua y el rMAE, su cociente. Antes de la v0.2.0 la
-        # publicada era la ingenua (1 por construcción); con calendario, solo cambia
-        # en los días con festivos. Es el listón de LEAR.
-        "mae_ingenua": mean([r for _, r in pairs]),
-        "rmae": (
-            float((published / reference_total).quantize(Decimal("0.001")))
-            if reference_total
-            else None
-        ),
-        "mae_por_horizonte": {
-            str(k): mean([e for h, e in errors if h == k]) for k in HORIZONS
-        },
-    }
-    return {
-        "metodo": MODEL,
-        "referencia": METHOD,
-        "fuente": SOURCE,
-        "unidad": UNIT,
-        "hasta": last.isoformat(),
-        "resumen": summary,
-        "dias": days,
-    }
+) -> dict[str, Any]:
+    """Solo el resumen de `errors_docs`."""
+    return errors_docs(forecasts, hourly, last, models)[0]
 
 
 def write_json(path: Path, doc: dict[str, Any]) -> bool:
@@ -392,8 +529,13 @@ def publish(conn: psycopg.Connection, folder: Path, now: datetime) -> Result:
 
     # Hasta el último día con el precio completo: mañana, si ya está, u hoy
     last = tomorrow if day_prices(hourly, tomorrow) is not None else today
-    if write_json(folder / ERRORS, errors_doc(forecasts, hourly, last, models)):
+    errors, months = errors_docs(forecasts, hourly, last, models)
+    if write_json(folder / ERRORS, errors):
         written.append(folder / ERRORS)
+    for month, doc in sorted(months.items()):
+        path = folder / ERRORS_BY_MONTH / f"{month}.json"
+        if write_json(path, doc):
+            written.append(path)
     return Result(written, gaps)
 
 

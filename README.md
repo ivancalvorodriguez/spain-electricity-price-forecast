@@ -3,11 +3,14 @@
 
 ## Estado
 
-**v0.1.0**: en <https://epf-spain.onrender.com> se publica cada tarde la
-**previsión ingenua semanal** de D+2 a D+7 (cada hora, el precio de la misma
-hora del mismo día de la semana anterior), con las seis horas más baratas de
+**v0.2.0**: en <https://epf-spain.onrender.com> se publica cada tarde la
+**ingenua con calendario** de D+2 a D+7, con las seis horas más baratas de
 cada día, y el error de cada día previsto en cuanto se conoce su precio. Es la
-referencia que tienen que batir los modelos: su rMAE es 1 por construcción.
+**ingenua semanal** (cada hora, el precio de la misma hora del mismo día de la
+semana anterior) con los festivos nacionales tratados: un festivo que copia un
+laborable vale ×0,85, y un laborable que copiaría un festivo copia el de hace
+dos semanas. La ingenua semanal se sigue publicando al lado y es la referencia
+del rMAE.
 Lo que falta del párrafo de arriba (LEAR, el modelo con intervalos y el test
 de Diebold-Mariano) llega en las versiones siguientes; la 1.0, cuando lo
 cumpla entero. Los cambios de cada versión, en [`CHANGELOG.md`](CHANGELOG.md).
@@ -161,19 +164,33 @@ de Madrid) lanza `epf-publish publicado` contra Neon, guarda en `main` lo que
 haya cambiado en [`publicado/`](publicado) y llama al gancho de Render. La
 página sirve esos ficheros: no consulta la base.
 
-- **La previsión de hoy**, `publicado/previsiones/<D>.json`: la ingenua
+- **La referencia de hoy**, `publicado/previsiones/<D>.json`: la ingenua
   semanal de D+2 a D+7. El día D+k copia D+k-7, entre D-5 y D: todo existía
   antes del cierre de la subasta de cada día previsto. Se empareja por hora
   de reloj de Madrid: el día de 25 horas copia su 02:00 dos veces y el que
   copia uno de 23 horas pone en la 02:00 la 01:00 (`epf_spain.naive`).
-- **Se escribe una sola vez.** Si el fichero de hoy ya existe, no se vuelve a
+- **La previsión de hoy**, `publicado/calendario/<D>.json`: la ingenua con
+  calendario, la publicada desde la v0.2.0. Con los festivos
+  nacionales (los de las 15 comunidades peninsulares, de `calendar_day`): si
+  el día previsto es festivo y el que copia no, el precio de hace una semana
+  ×0,85; si el que copia fue festivo y el previsto no, el mismo día de hace
+  dos semanas (o tres o cuatro, si también fueron festivos); el domingo y los
+  festivos que copian un festivo, la semanal. Cada día dice qué copia y por
+  qué (`regla`). Medido con OMIE de 2014 a 2026: el festivo vale una mediana
+  de 0,85 veces el día que copia, y copiar el de hace dos semanas baja el MAE
+  de los días que copian un festivo de 24,8 a 18,2 €/MWh. Un año sin su
+  migración de festivos deja esos días sin prever.
+- **Se escribe una sola vez** cada una. Si el fichero de hoy ya existe, no se vuelve a
   calcular: lo publicado es lo que se previó, y el commit dice cuándo.
 - **Un día que copia otro incompleto queda sin prever**, con el motivo
   (regla 5), y el comando termina con código 1: el workflow sale en rojo y
   llega el correo.
 - **El error**, `publicado/errores.json`: para cada día previsto con el
-  precio completo, el MAE de cada previsión que lo cubría, por horizonte, y
-  el resumen con el rMAE. Un día sin previsión sale como hueco del sistema.
+  precio completo, el MAE de cada previsión publicada que lo cubría, por
+  horizonte, y el de la ingenua semanal emitida el mismo día (`mae_ingenua`).
+  La publicada es la de calendario y, antes de la v0.2.0, la semanal. El
+  resumen da el rMAE: el MAE de la publicada entre el de la semanal, sobre
+  las mismas previsiones. Un día sin previsión sale como hueco del sistema.
 - **Solo con el precio de OMIE**, que se puede publicar citando la fuente; el
   de ESIOS no se publica en bruto (reglas 4 y 6), así que no entra aquí.
 

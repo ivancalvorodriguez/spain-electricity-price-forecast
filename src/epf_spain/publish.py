@@ -1,17 +1,22 @@
-"""Publica cada día la previsión ingenua de D+2 a D+7 y el error de lo ya previsto.
+"""Publica cada día la previsión de D+2 a D+7 y el error de lo ya previsto.
 
 Lee el precio de OMIE de la base (la de `DATABASE_URL`) y escribe ficheros estáticos
 en una carpeta, la `publicado/` del repo, que sirve la página:
 
-- `previsiones/<D>.json`: la previsión emitida el día D (hora de Madrid), para D+2 a
-  D+7. **Se escribe una sola vez y no se toca nunca más**: si ya existe, no se
-  vuelve a calcular. Así lo publicado es lo que se previó, y el historial del repo
-  dice cuándo se publicó. Un día previsto cuyo día de copia está incompleto va sin
-  horas y con el motivo (regla 5).
+- `previsiones/<D>.json`: la ingenua semanal emitida el día D (hora de Madrid), para
+  D+2 a D+7: la referencia. **Se escribe una sola vez y no se toca nunca más**: si
+  ya existe, no se vuelve a calcular. Así lo publicado es lo que se previó, y el
+  historial del repo dice cuándo se publicó. Un día previsto cuyo día de copia está
+  incompleto va sin horas y con el motivo (regla 5).
+- `calendario/<D>.json`: la ingenua con calendario emitida el día D, la previsión
+  publicada desde la v0.2.0, con la misma regla de una sola vez. Cada
+  día dice qué copia y por qué.
 - `errores.json`: para cada día previsto cuyo precio ya se conoce, el precio real y
-  el error de cada previsión que lo cubría (MAE, en €/MWh), con el resumen y el
-  rMAE frente a la ingenua. Se rehace entero en cada ejecución a partir de las
-  previsiones guardadas: solo cambia si hay algo nuevo.
+  el error de cada previsión publicada que lo cubría (MAE, en €/MWh) y el de la
+  ingenua semanal emitida el mismo día, con el resumen y el rMAE. La publicada es la
+  de `calendario/` si existe para ese día de emisión y, si no (antes de la v0.2.0),
+  la ingenua semanal. Se rehace entero en cada ejecución a partir de las previsiones
+  guardadas: solo cambia si hay algo nuevo.
 
 Solo usa OMIE, que permite publicar su precio citando la fuente; nunca el precio de
 ESIOS, que no se puede publicar en bruto (reglas 4 y 6). Y nada de la API: lo que
@@ -45,19 +50,23 @@ from epf_spain.naive import (
     HORIZONS,
     Day,
     Hourly,
+    calendar_plan,
     cents,
     cheapest,
     day_prices,
     mae,
+    naive_calendar,
     naive_weekly,
     source_day,
 )
 
 CONNECT_TIMEOUT = 30  # segundos: Neon dormido tarda unos segundos en despertar
 METHOD = "ingenua semanal"
+MODEL = "ingenua con calendario"
 SOURCE = "OMIE (omie.es), precio marginal del mercado diario, sistema español"
 UNIT = "EUR/MWh"
 FORECASTS = "previsiones"
+MODELS = "calendario"
 ERRORS = "errores.json"
 
 # El precio horario de OMIE: la media de los cuartos de cada hora UTC, con la última
@@ -91,6 +100,22 @@ def read_hourly(conn: psycopg.Connection, first: date, last: date) -> Hourly:
     return {hour.astimezone(UTC): Decimal(value) for hour, value in rows}
 
 
+# Los festivos nacionales: los de las 15 comunidades peninsulares (migración 0005)
+HOLIDAYS = """
+SELECT day, national_holiday FROM calendar_day
+WHERE day BETWEEN %(first)s AND %(last)s
+"""
+
+
+def read_holidays(
+    conn: psycopg.Connection, first: date, last: date
+) -> dict[date, bool]:
+    """Si cada día de `first` a `last` es festivo nacional. Un año sin festivos
+    cargados no sale: la vista no inventa nada."""
+    rows = conn.execute(HOLIDAYS, {"first": first, "last": last}).fetchall()
+    return dict(rows)
+
+
 # --- Lo que se escribe ------------------------------------------------------------
 
 
@@ -111,37 +136,79 @@ def _hours(day: Day) -> list[dict[str, Any]]:
     ]
 
 
-def forecast_doc(today: date, now: datetime, hourly: Hourly) -> dict[str, Any]:
-    """La previsión emitida `today`, para D+2 a D+7, lista para escribir."""
-    days = []
-    for k in HORIZONS:
-        target = today + timedelta(days=k)
-        entry: dict[str, Any] = {
-            "dia": target.isoformat(),
-            "horizonte": k,
-            "copia": source_day(target).isoformat(),
-        }
-        forecast = naive_weekly(target, hourly)
-        if forecast is None:
-            entry["horas"] = None
-            entry["motivo"] = (
-                f"el precio de OMIE del {source_day(target).isoformat()},"
-                " el día que copia, está incompleto"
-            )
-        else:
-            entry["horas"] = _hours(forecast)
-            entry["baratas"] = [label(m) for m in cheapest(forecast)]
-            entry["media"] = float(cents(sum(p for _, p in forecast) / len(forecast)))
-        days.append(entry)
+def _forecast_entry(
+    target: date, k: int, copied: date, forecast: Day | None
+) -> dict[str, Any]:
+    entry: dict[str, Any] = {
+        "dia": target.isoformat(),
+        "horizonte": k,
+        "copia": copied.isoformat(),
+    }
+    if forecast is None:
+        entry["horas"] = None
+        entry["motivo"] = (
+            f"el precio de OMIE del {copied.isoformat()},"
+            " el día que copia, está incompleto"
+        )
+    else:
+        entry["horas"] = _hours(forecast)
+        entry["baratas"] = [label(m) for m in cheapest(forecast)]
+        entry["media"] = float(cents(sum(p for _, p in forecast) / len(forecast)))
+    return entry
+
+
+def _doc(today: date, now: datetime, method: str, days: list) -> dict[str, Any]:
     return {
         "emitida": today.isoformat(),
         "emitida_en": _utc(now),
-        "metodo": METHOD,
+        "metodo": method,
         "version": __version__,
         "fuente": SOURCE,
         "unidad": UNIT,
         "dias": days,
     }
+
+
+def forecast_doc(today: date, now: datetime, hourly: Hourly) -> dict[str, Any]:
+    """La ingenua semanal emitida `today`, para D+2 a D+7, lista para escribir."""
+    days = []
+    for k in HORIZONS:
+        target = today + timedelta(days=k)
+        days.append(
+            _forecast_entry(target, k, source_day(target), naive_weekly(target, hourly))
+        )
+    return _doc(today, now, METHOD, days)
+
+
+def model_doc(
+    today: date, now: datetime, hourly: Hourly, holidays: dict[date, bool]
+) -> dict[str, Any]:
+    """La ingenua con calendario emitida `today`, para D+2 a D+7.
+
+    Un día cuyo calendario no está cargado (el año sin su migración de festivos) va
+    sin horas y con el motivo, como un día que copia otro incompleto.
+    """
+    days = []
+    for k in HORIZONS:
+        target = today + timedelta(days=k)
+        try:
+            plan = calendar_plan(target, lambda d: holidays[d])
+        except KeyError as e:
+            days.append(
+                {
+                    "dia": target.isoformat(),
+                    "horizonte": k,
+                    "horas": None,
+                    "motivo": f"falta el calendario de festivos de {e.args[0].year}",
+                }
+            )
+            continue
+        entry = _forecast_entry(
+            target, k, plan.copied, naive_calendar(target, plan, hourly)
+        )
+        entry["regla"] = plan.rule
+        days.append(entry)
+    return _doc(today, now, MODEL, days)
 
 
 def _day_from(hours: list[dict[str, Any]]) -> Day:
@@ -150,24 +217,50 @@ def _day_from(hours: list[dict[str, Any]]) -> Day:
     ]
 
 
-def errors_doc(forecasts: list[dict[str, Any]], hourly: Hourly, last: date) -> dict:
+def _by_issue(docs: list[dict[str, Any]]) -> dict[tuple[str, int], dict]:
+    """Cada día previsto de unas previsiones, por (día de emisión, horizonte)."""
+    return {(doc["emitida"], e["horizonte"]): e for doc in docs for e in doc["dias"]}
+
+
+def errors_doc(
+    forecasts: list[dict[str, Any]],
+    hourly: Hourly,
+    last: date,
+    models: list[dict[str, Any]] | None = None,
+) -> dict:
     """El error de cada día previsto, desde el primero hasta `last`.
 
+    `forecasts` son las ingenuas semanales; `models`, las ingenuas con calendario. La
+    publicada de cada día de emisión es la de `models` si la hay y, si no, la ingenua.
     Un día aparece aunque no tenga previsión (un hueco del sistema, que también se
     publica) o aunque su precio real esté incompleto (sin error, con el motivo).
     """
-    by_day: dict[date, list[tuple[str, int, Day]]] = {}
-    for doc in forecasts:
-        for entry in doc["dias"]:
-            if entry["horas"] is not None:
-                by_day.setdefault(date.fromisoformat(entry["dia"]), []).append(
-                    (doc["emitida"], entry["horizonte"], _day_from(entry["horas"]))
-                )
-    covered = [
-        date.fromisoformat(entry["dia"]) for doc in forecasts for entry in doc["dias"]
-    ]
+    naive = _by_issue(forecasts)
+    model = _by_issue(models or [])
+    issued_models = {doc["emitida"] for doc in models or []}
+    by_day: dict[date, list[tuple[str, int, str, Day, Day | None]]] = {}
+    for (issued, k), entry in naive.items():
+        method = METHOD
+        if issued in issued_models:
+            method, entry = MODEL, model[issued, k]
+        if entry["horas"] is None:
+            continue
+        reference = naive[issued, k]["horas"]
+        by_day.setdefault(date.fromisoformat(entry["dia"]), []).append(
+            (
+                issued,
+                k,
+                method,
+                _day_from(entry["horas"]),
+                _day_from(reference) if reference is not None else None,
+            )
+        )
+    covered = [date.fromisoformat(e["dia"]) for e in naive.values()]
     days: list[dict[str, Any]] = []
-    errors: list[tuple[int, Decimal]] = []  # (horizonte, MAE) de cada día y previsión
+    errors: list[tuple[int, Decimal]] = []  # (horizonte, MAE) de la publicada
+    pairs: list[
+        tuple[Decimal, Decimal]
+    ] = []  # (publicada, ingenua), mismas previsiones
     day = min(covered) if covered else last + timedelta(days=1)
     while day <= last:
         entry: dict[str, Any] = {"dia": day.isoformat()}
@@ -179,32 +272,52 @@ def errors_doc(forecasts: list[dict[str, Any]], hourly: Hourly, last: date) -> d
             entry["real"] = _hours(actual)
             entry["media_real"] = float(cents(sum(p for _, p in actual) / len(actual)))
             entry["previsiones"] = []
-            for issued, k, forecast in sorted(by_day.get(day, []), key=lambda f: f[1]):
+            for issued, k, method, forecast, reference in sorted(
+                by_day.get(day, []), key=lambda f: f[1]
+            ):
                 error = mae(forecast, actual)
                 errors.append((k, error))
-                entry["previsiones"].append(
-                    {"emitida": issued, "horizonte": k, "mae": float(cents(error))}
-                )
+                item: dict[str, Any] = {
+                    "emitida": issued,
+                    "horizonte": k,
+                    "metodo": method,
+                    "mae": float(cents(error)),
+                    "mae_ingenua": None,
+                }
+                if reference is not None:
+                    naive_error = mae(reference, actual)
+                    pairs.append((error, naive_error))
+                    item["mae_ingenua"] = float(cents(naive_error))
+                entry["previsiones"].append(item)
         days.append(entry)
         day += timedelta(days=1)
 
     def mean(values: list[Decimal]) -> float | None:
         return float(cents(sum(values, Decimal()) / len(values))) if values else None
 
-    overall = mean([e for _, e in errors])
+    published = sum((p for p, _ in pairs), Decimal())
+    reference_total = sum((r for _, r in pairs), Decimal())
     summary = {
         "dias_con_error": sum(1 for d in days if d.get("previsiones")),
         "previsiones_evaluadas": len(errors),
-        "mae": overall,
-        # rMAE frente a la ingenua sobre las mismas previsiones: el modelo publicado
-        # es la ingenua, así que es 1 por construcción. Es el listón de LEAR.
-        "rmae": 1.0 if overall else None,
+        "mae": mean([e for _, e in errors]),
+        # Sobre las mismas previsiones, la publicada y la ingenua semanal emitida el
+        # mismo día: el MAE de la ingenua y el rMAE, su cociente. Antes de la v0.2.0 la
+        # publicada era la ingenua (1 por construcción); con calendario, solo cambia
+        # en los días con festivos. Es el listón de LEAR.
+        "mae_ingenua": mean([r for _, r in pairs]),
+        "rmae": (
+            float((published / reference_total).quantize(Decimal("0.001")))
+            if reference_total
+            else None
+        ),
         "mae_por_horizonte": {
             str(k): mean([e for h, e in errors if h == k]) for k in HORIZONS
         },
     }
     return {
-        "metodo": METHOD,
+        "metodo": MODEL,
+        "referencia": METHOD,
         "fuente": SOURCE,
         "unidad": UNIT,
         "hasta": last.isoformat(),
@@ -223,10 +336,10 @@ def write_json(path: Path, doc: dict[str, Any]) -> bool:
     return True
 
 
-def read_forecasts(folder: Path) -> list[dict[str, Any]]:
+def read_forecasts(folder: Path, kind: str = FORECASTS) -> list[dict[str, Any]]:
     return [
         json.loads(p.read_text(encoding="utf-8"))
-        for p in sorted((folder / FORECASTS).glob("*.json"))
+        for p in sorted((folder / kind).glob("*.json"))
     ]
 
 
@@ -239,27 +352,47 @@ class Result:
 def publish(conn: psycopg.Connection, folder: Path, now: datetime) -> Result:
     today = now.astimezone(MADRID).date()
     tomorrow = today + timedelta(days=1)
-    path = folder / FORECASTS / f"{today.isoformat()}.json"
     forecasts = read_forecasts(folder)
+    models = read_forecasts(folder, MODELS)
 
+    # Lo más antiguo que puede copiar hoy la ingenua con calendario: D+2 menos cuatro
+    # semanas. Y para los errores, el primer día previsto que haya guardado.
     first = min(
-        [today - timedelta(days=5)]
+        [today + timedelta(days=2) - timedelta(weeks=4)]
         + [date.fromisoformat(d["emitida"]) + timedelta(days=2) for d in forecasts]
     )
     hourly = read_hourly(conn, first, tomorrow)
 
     written: list[Path] = []
     gaps: list[str] = []
-    if not path.exists():  # una sola vez al día: lo publicado no se rehace
+    # Una sola vez al día cada una: lo publicado no se rehace
+    path = folder / FORECASTS / f"{today.isoformat()}.json"
+    if not path.exists():
         doc = forecast_doc(today, now, hourly)
         write_json(path, doc)
         written.append(path)
-        gaps = [f"{d['dia']}: {d['motivo']}" for d in doc["dias"] if d["horas"] is None]
+        gaps += [
+            f"{d['dia']} ({METHOD}): {d['motivo']}"
+            for d in doc["dias"]
+            if d["horas"] is None
+        ]
         forecasts.append(doc)
+    path = folder / MODELS / f"{today.isoformat()}.json"
+    if not path.exists():
+        holidays = read_holidays(conn, first, today + timedelta(days=max(HORIZONS)))
+        doc = model_doc(today, now, hourly, holidays)
+        write_json(path, doc)
+        written.append(path)
+        gaps += [
+            f"{d['dia']} ({MODEL}): {d['motivo']}"
+            for d in doc["dias"]
+            if d["horas"] is None
+        ]
+        models.append(doc)
 
     # Hasta el último día con el precio completo: mañana, si ya está, u hoy
     last = tomorrow if day_prices(hourly, tomorrow) is not None else today
-    if write_json(folder / ERRORS, errors_doc(forecasts, hourly, last)):
+    if write_json(folder / ERRORS, errors_doc(forecasts, hourly, last, models)):
         written.append(folder / ERRORS)
     return Result(written, gaps)
 
@@ -267,8 +400,9 @@ def publish(conn: psycopg.Connection, folder: Path, now: datetime) -> Result:
 def main(argv: Sequence[str] | None = None, now: datetime | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="epf-publish",
-        description="Publica la previsión ingenua de hoy (D+2 a D+7) y el error de lo "
-        "ya previsto, con el precio de OMIE de la base de DATABASE_URL.",
+        description="Publica las previsiones de hoy (D+2 a D+7), la ingenua semanal y "
+        "la ingenua con calendario, y el error de lo ya previsto, con el precio de "
+        "OMIE de la base de DATABASE_URL.",
     )
     parser.add_argument(
         "folder", type=Path, metavar="CARPETA", help="la carpeta publicado/ del repo"

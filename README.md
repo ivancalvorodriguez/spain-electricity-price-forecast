@@ -3,17 +3,16 @@
 
 ## Estado
 
-**v0.2.0**: en <https://epf-spain.onrender.com> se publica cada tarde la
+**v0.3.0**: en <https://epf-spain.onrender.com> se publica cada tarde la
 **ingenua con calendario** de D+2 a D+7, con las seis horas más baratas de
-cada día, y el error de cada día previsto en cuanto se conoce su precio. Es la
-**ingenua semanal** (cada hora, el precio de la misma hora del mismo día de la
-semana anterior) con los festivos nacionales tratados: un festivo que copia un
-laborable vale ×0,85, y un laborable que copiaría un festivo copia el de hace
-dos semanas. La ingenua semanal se sigue publicando al lado y es la referencia
-del rMAE.
-La página enseña todo lo previsto contra lo real, desde la primera
-previsión: semana a semana, cualquier día hora a hora, cada mes en un mapa de
-calor y los peores días (desde la v0.3.0).
+cada día, y todo lo previsto contra lo real desde la primera previsión:
+semana a semana, cualquier día hora a hora, cada mes en un mapa de calor y
+los peores días, sin recortar los malos. La ingenua con calendario (desde la
+v0.2.0) es la **ingenua semanal** (cada hora, el precio de la misma hora del
+mismo día de la semana anterior) con los festivos nacionales tratados: un
+festivo que copia un laborable vale ×0,85, y un laborable que copiaría un
+festivo copia el de hace dos semanas. La ingenua semanal se sigue publicando
+al lado y es la referencia del rMAE.
 Lo que falta del párrafo de arriba (LEAR, el modelo con intervalos y el test
 de Diebold-Mariano) llega en las versiones siguientes; la 1.0, cuando lo
 cumpla entero. Los cambios de cada versión, en [`CHANGELOG.md`](CHANGELOG.md).

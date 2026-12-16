@@ -342,3 +342,58 @@ completo, código 0.
 - El paso `Comprobar` del archivador instala `epf-check` desde `main`: si
   se sube antes de fusionar este PR, sale en rojo en cada ejecución
   (`epf-check: command not found`).
+
+## 15/12/2026 · v0.1.0: la previsión ingenua, publicada cada día (PR #16)
+
+**Qué se hizo.** El PR #16, fusionado con *squash* (`b5a50aa`), con
+`comprobaciones` y `desplegar` en verde. El secret `NEON_DATABASE_URL` (la
+cadena del *pooler*, la misma de Render), en el entorno `production`,
+porque `publicar` lo declara. Después, el archivador (`c727ca9`), que
+desde aquí baja el `marginalpdbc` de OMIE cada día y lo carga con
+`epf-ingest`: el bot guardó del 9 al 16 dic, los ocho días enteros
+(`dff7098`). La primera publicación, a mano desde *Run workflow*
+(`664039e`, a las 16:53): la previsión del jue 17 al mar 22, en la página
+y en `/api/prevision`, y cuadra con el bruto de OMIE del 10 dic. La
+etiqueta `v0.1.0` apunta a `b5a50aa`, y la *release* se publicó a las
+17:07.
+
+**Qué se rompió.** El despliegue, nada. El lanzamiento del día, sí: las
+dos ejecuciones programadas de `publicar` del 15 (18:15 y 20:45) no
+salieron a su hora. GitHub las lanzó el 16 a las 09:02 y a las 09:59,
+con 13-15 h de retraso. Las dos salieron en verde: la primera escribió la
+previsión del 16 (`8133979`) y la segunda no tenía nada nuevo. No se
+perdió nada porque la del 15 ya estaba publicada a mano, y la previsión
+del 16 es la misma a las 09:02 que a las 18:15 (solo usa precios ya
+conocidos). Pero el error del día solo aparece cuando corre `publicar`
+después de la carga de las 17:29. Y si una ejecución del día D llega
+pasada la medianoche, la previsión de D se pierde: la del día siguiente
+ya se escribe con fecha D+1.
+
+**Por qué.** Es lo mismo que pasó con el archivador el 09/10: el
+`schedule` de GitHub no garantiza la hora. Aquel día llegó con 5-7 h de
+retraso, y por eso el archivador lo lanza cron-job.org. `publicar` se
+dejó solo con el `schedule`. Puede que influyera que el `cron` se acababa
+de añadir (el PR se fusionó a las 16:36), pero eso no está comprobado. Lo
+dirá la ejecución de las 18:15 del 16.
+
+**Arreglo.** Dos trabajos en cron-job.org, a las 18:15 y a las 20:45 de
+Madrid, que lanzan `publicar` por la API, igual que el archivador. Los
+`schedule` se quedan de respaldo. Dos lanzamientos seguidos no hacen daño:
+la previsión se escribe una sola vez al día y `concurrency` las pone en
+fila.
+
+**Lo que podía haberse roto:**
+
+- **El orden:** primero el proyecto y luego el archivador. El paso
+  `Cargar en Neon` del archivador instala `epf-ingest` desde `main`: sin
+  el PR fusionado, no conoce OMIE y sale en rojo.
+- **Cada publicación es un despliegue:** el bot guarda en `main` y llama
+  al gancho de Render, hasta dos veces al día. Si el despliegue falla, la
+  página se queda con la versión anterior. `publicar` sale en verde igual
+  (el gancho no espera), así que hay que mirar *Deploys* en Render.
+- **El bot escribe en `main`:** antes de crear una rama en local, toca
+  hacer `git pull --ff-only`. Si no, el PR sale de un `main` atrasado.
+- **Los festivos:** la ingenua semanal no los trata. El vie 25 dic copia
+  el vie 18; el 1 ene copia el 25 dic; el mié 6 ene, el 30 dic; y el vie 8
+  ene, el 1 ene. Saldrá un error grande esos días, y es lo que hace la
+  referencia.

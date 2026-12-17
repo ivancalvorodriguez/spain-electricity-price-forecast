@@ -3,16 +3,16 @@
  "referencia": "ingenua semanal",
  "fuente": "OMIE (omie.es), precio marginal del mercado diario, sistema español",
  "unidad": "EUR/MWh",
- "hasta": "2026-12-17",
+ "hasta": "2026-12-18",
  "resumen": {
-  "dias_con_error": 1,
-  "previsiones_evaluadas": 1,
-  "mae": 15.34,
-  "mae_ingenua": 15.34,
+  "dias_con_error": 2,
+  "previsiones_evaluadas": 3,
+  "mae": 27.28,
+  "mae_ingenua": 27.28,
   "rmae": 1.0,
   "mae_por_horizonte": {
-   "2": 15.34,
-   "3": null,
+   "2": 24.29,
+   "3": 33.25,
    "4": null,
    "5": null,
    "6": null,
@@ -23,9 +23,9 @@
   {
    "semana": "2026-W51",
    "desde": "2026-12-14",
-   "previsiones": 1,
-   "mae": 15.34,
-   "mae_ingenua": 15.34,
+   "previsiones": 3,
+   "mae": 27.28,
+   "mae_ingenua": 27.28,
    "rmae": 1.0
   }
  ],
@@ -44,6 +44,15 @@
   }
  ],
  "peores": [
+  {
+   "dia": "2026-12-18",
+   "emitida": "2026-12-16",
+   "horizonte": 2,
+   "metodo": "ingenua con calendario",
+   "version": "0.2.0",
+   "mae": 33.25,
+   "mae_ingenua": 33.25
+  },
   {
    "dia": "2026-12-17",
    "emitida": "2026-12-15",
@@ -69,6 +78,28 @@
      "version": "0.1.0",
      "mae": 15.34,
      "mae_ingenua": 15.34
+    }
+   ]
+  },
+  {
+   "dia": "2026-12-18",
+   "media_real": 173.67,
+   "previsiones": [
+    {
+     "emitida": "2026-12-16",
+     "horizonte": 2,
+     "metodo": "ingenua con calendario",
+     "version": "0.2.0",
+     "mae": 33.25,
+     "mae_ingenua": 33.25
+    },
+    {
+     "emitida": "2026-12-15",
+     "horizonte": 3,
+     "metodo": "ingenua semanal",
+     "version": "0.1.0",
+     "mae": 33.25,
+     "mae_ingenua": 33.25
     }
    ]
   }

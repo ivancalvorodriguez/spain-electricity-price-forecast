@@ -3,18 +3,18 @@
  "referencia": "ingenua semanal",
  "fuente": "OMIE (omie.es), precio marginal del mercado diario, sistema español",
  "unidad": "EUR/MWh",
- "hasta": "2026-12-19",
+ "hasta": "2026-12-20",
  "resumen": {
-  "dias_con_error": 3,
-  "previsiones_evaluadas": 6,
-  "mae": 91.53,
-  "mae_ingenua": 91.53,
+  "dias_con_error": 4,
+  "previsiones_evaluadas": 10,
+  "mae": 124.57,
+  "mae_ingenua": 124.57,
   "rmae": 1.0,
   "mae_por_horizonte": {
-   "2": 68.12,
-   "3": 94.52,
-   "4": 155.78,
-   "5": null,
+   "2": 94.63,
+   "3": 121.05,
+   "4": 164.96,
+   "5": 174.13,
    "6": null,
    "7": null
   }
@@ -23,9 +23,9 @@
   {
    "semana": "2026-W51",
    "desde": "2026-12-14",
-   "previsiones": 6,
-   "mae": 91.53,
-   "mae_ingenua": 91.53,
+   "previsiones": 10,
+   "mae": 124.57,
+   "mae_ingenua": 124.57,
    "rmae": 1.0
   }
  ],
@@ -44,6 +44,15 @@
   }
  ],
  "peores": [
+  {
+   "dia": "2026-12-20",
+   "emitida": "2026-12-18",
+   "horizonte": 2,
+   "metodo": "ingenua con calendario",
+   "version": "0.3.0",
+   "mae": 174.13,
+   "mae_ingenua": 174.13
+  },
   {
    "dia": "2026-12-19",
    "emitida": "2026-12-17",
@@ -139,6 +148,44 @@
      "version": "0.1.0",
      "mae": 155.78,
      "mae_ingenua": 155.78
+    }
+   ]
+  },
+  {
+   "dia": "2026-12-20",
+   "media_real": 27.27,
+   "previsiones": [
+    {
+     "emitida": "2026-12-18",
+     "horizonte": 2,
+     "metodo": "ingenua con calendario",
+     "version": "0.3.0",
+     "mae": 174.13,
+     "mae_ingenua": 174.13
+    },
+    {
+     "emitida": "2026-12-17",
+     "horizonte": 3,
+     "metodo": "ingenua con calendario",
+     "version": "0.3.0",
+     "mae": 174.13,
+     "mae_ingenua": 174.13
+    },
+    {
+     "emitida": "2026-12-16",
+     "horizonte": 4,
+     "metodo": "ingenua con calendario",
+     "version": "0.2.0",
+     "mae": 174.13,
+     "mae_ingenua": 174.13
+    },
+    {
+     "emitida": "2026-12-15",
+     "horizonte": 5,
+     "metodo": "ingenua semanal",
+     "version": "0.1.0",
+     "mae": 174.13,
+     "mae_ingenua": 174.13
     }
    ]
   }

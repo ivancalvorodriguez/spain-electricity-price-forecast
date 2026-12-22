@@ -197,6 +197,18 @@ def _aligned(forecast: Day, actual: Day) -> list[float | None]:
     return [float(cents(by_moment[m])) if m in by_moment else None for m, _ in actual]
 
 
+@dataclass(frozen=True)
+class Published:
+    """Una previsión publicada, con la ingenua semanal emitida el mismo día."""
+
+    issued: str
+    k: int
+    method: str
+    version: str
+    forecast: Day
+    naive: Day | None  # None si el día que copiaba la ingenua estaba incompleto
+
+
 @dataclass
 class Scored:
     """Una previsión publicada con su error."""
@@ -277,6 +289,66 @@ def _versions(
     return out
 
 
+def _published_by_day(
+    forecasts: list[dict[str, Any]], models: list[dict[str, Any]]
+) -> dict[date, list[Published]]:
+    """Las previsiones publicadas de cada día previsto, emparejadas con su ingenua.
+
+    La publicada de cada día de emisión es la de `models` si la hay y, si no, la
+    ingenua. Las que salieron sin horas no están.
+    """
+    naive = _by_issue(forecasts)
+    model = _by_issue(models)
+    issued_models = {doc["emitida"] for doc in models}
+    by_day: dict[date, list[Published]] = {}
+    for (issued, k), (version, entry) in naive.items():
+        method = METHOD
+        reference = entry["horas"]
+        if issued in issued_models:
+            method = MODEL
+            version, entry = model[issued, k]
+        if entry["horas"] is None:
+            continue
+        by_day.setdefault(date.fromisoformat(entry["dia"]), []).append(
+            Published(
+                issued,
+                k,
+                method,
+                version,
+                _day_from(entry["horas"]),
+                _day_from(reference) if reference is not None else None,
+            )
+        )
+    return by_day
+
+
+def _score_day(
+    day: date, actual: Day, published: list[Published]
+) -> tuple[list[Scored], list[dict[str, Any]]]:
+    """El error de cada previsión publicada de `day`, por horizonte, y su detalle hora
+    a hora. La ingenua va en el detalle solo si previó otra cosa."""
+    scored: list[Scored] = []
+    detail: list[dict[str, Any]] = []
+    for p in sorted(published, key=lambda p: p.k):
+        s = Scored(
+            day,
+            p.issued,
+            p.k,
+            p.method,
+            p.version,
+            mae(p.forecast, actual),
+            mae(p.naive, actual) if p.naive is not None else None,
+        )
+        scored.append(s)
+        prices = _aligned(p.forecast, actual)
+        weekly = _aligned(p.naive, actual) if p.naive is not None else None
+        detail.append(
+            _meta(s)
+            | {"precios": prices, "ingenua": weekly if weekly != prices else None}
+        )
+    return scored, detail
+
+
 def errors_docs(
     forecasts: list[dict[str, Any]],
     hourly: Hourly,
@@ -292,29 +364,8 @@ def errors_docs(
     publica) o aunque su precio real esté incompleto (sin error, con el motivo).
     """
     models = models or []
-    naive = _by_issue(forecasts)
-    model = _by_issue(models)
-    issued_models = {doc["emitida"] for doc in models}
-    by_day: dict[date, list[tuple[str, int, str, str, Day, Day | None]]] = {}
-    for (issued, k), (version, entry) in naive.items():
-        method = METHOD
-        if issued in issued_models:
-            method = MODEL
-            version, entry = model[issued, k]
-        if entry["horas"] is None:
-            continue
-        reference = naive[issued, k][1]["horas"]
-        by_day.setdefault(date.fromisoformat(entry["dia"]), []).append(
-            (
-                issued,
-                k,
-                method,
-                version,
-                _day_from(entry["horas"]),
-                _day_from(reference) if reference is not None else None,
-            )
-        )
-    covered = [date.fromisoformat(e["dia"]) for _, e in naive.values()]
+    by_day = _published_by_day(forecasts, models)
+    covered = [date.fromisoformat(e["dia"]) for doc in forecasts for e in doc["dias"]]
     summary_days: list[dict[str, Any]] = []
     detail: dict[str, list[dict[str, Any]]] = {}
     scored: list[Scored] = []
@@ -333,29 +384,14 @@ def errors_docs(
             day += timedelta(days=1)
             continue
         mean_real = float(cents(sum(p for _, p in actual) / len(actual)))
-        items, full = [], []
-        for issued, k, method, version, forecast, reference in sorted(
-            by_day.get(day, []), key=lambda f: f[1]
-        ):
-            s = Scored(
-                day,
-                issued,
-                k,
-                method,
-                version,
-                mae(forecast, actual),
-                mae(reference, actual) if reference is not None else None,
-            )
-            scored.append(s)
-            items.append(_meta(s))
-            prices = _aligned(forecast, actual)
-            weekly = _aligned(reference, actual) if reference is not None else None
-            full.append(
-                _meta(s)
-                | {"precios": prices, "ingenua": weekly if weekly != prices else None}
-            )
+        day_scored, full = _score_day(day, actual, by_day.get(day, []))
+        scored += day_scored
         summary_days.append(
-            {"dia": day.isoformat(), "media_real": mean_real, "previsiones": items}
+            {
+                "dia": day.isoformat(),
+                "media_real": mean_real,
+                "previsiones": [_meta(s) for s in day_scored],
+            }
         )
         detail.setdefault(day.isoformat()[:7], []).append(
             {

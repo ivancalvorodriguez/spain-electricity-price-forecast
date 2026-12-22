@@ -30,8 +30,6 @@ Si un fichero falla, sigue con los demás y termina con código 1.
 """
 
 import argparse
-import gzip
-import json
 import sys
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -43,11 +41,10 @@ import psycopg
 
 from epf_spain.db import connect, database_url
 from epf_spain.omie import OmieError, parse_marginalpdbc
+from epf_spain.series import SERIES, read_json_gz
 
-# indicador de ESIOS -> indicator.id (migrations/0002_reference_data.sql).
-# El 600 va al cuartohorario: el archivador empezó en octubre de 2026, un año
-# después del paso del precio a cuartos de hora.
-ESIOS_INDICATOR = {1775: 1, 1777: 2, 1779: 3, 600: 4}
+# indicador de ESIOS -> indicator.id
+ESIOS_INDICATOR = {s.esios: s.indicator_id for s in SERIES}
 
 INSERT = (
     "INSERT INTO observation (indicator_id, period_start, published_at, value)"
@@ -80,8 +77,7 @@ def _aware(text: str, what: str) -> datetime:
 def read_archived(path: Path) -> Archived:
     """Lee un `.json.gz` del archivador. No toca la base."""
     try:
-        with gzip.open(path, "rt", encoding="utf-8") as f:
-            data = json.load(f, parse_float=Decimal)
+        data = read_json_gz(path)
         if data.get("fuente") == "omie":
             indicator_id, values = parse_marginalpdbc(
                 data["texto"], date.fromisoformat(data["dia"])

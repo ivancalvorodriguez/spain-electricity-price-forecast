@@ -33,6 +33,7 @@ from fastapi.responses import HTMLResponse
 
 from epf_spain import __version__
 from epf_spain.madrid import MADRID
+from epf_spain.naive import HORIZONS
 
 REPO = "https://github.com/ivancalvorodriguez/spain-electricity-price-forecast"
 WEEKDAYS = ("lun", "mar", "mié", "jue", "vie", "sáb", "dom")
@@ -44,7 +45,6 @@ MONTH_NAMES = (
     "enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
     "agosto", "septiembre", "octubre", "noviembre", "diciembre",
 )  # fmt: skip
-HORIZONS = range(2, 8)
 MONTH = re.compile(r"\d{4}-\d{2}")
 
 app = FastAPI(title="spain-electricity-price-forecast", version=__version__)

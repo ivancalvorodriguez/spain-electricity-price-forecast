@@ -44,6 +44,7 @@ from pathlib import Path
 
 import psycopg
 
+from epf_spain.db import connect, database_url
 from epf_spain.madrid import (
     HOUR,
     MADRID,
@@ -57,7 +58,6 @@ CLOSE = time(12)  # cierre del mercado diario: las previsiones valen si llegan a
 DAYS_BACK = 7  # los días anteriores a mañana que se exigen siempre
 FORECASTS_FROM = time(11, 35)  # las previsiones de mañana, tras el repaso
 PRICE_FROM = time(17, 29)  # el precio de mañana, tras su ejecución
-CONNECT_TIMEOUT = 30  # segundos: Neon dormido tarda unos segundos en despertar
 
 
 @dataclass(frozen=True)
@@ -279,7 +279,7 @@ def check(data: Path, now: datetime, url: str) -> Report:
 
     state: DbState | None = None
     try:
-        with psycopg.connect(url, connect_timeout=CONNECT_TIMEOUT) as conn:
+        with connect(url) as conn:
             state = read_db(conn, (day for day, _ in wanted))
     except psycopg.OperationalError as e:
         problems.append(f"La base no responde ({_one_line(e)}): solo los ficheros")
@@ -346,9 +346,8 @@ def main(argv: Sequence[str] | None = None, now: datetime | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    url = os.environ.get("DATABASE_URL")
-    if not url:
-        print("epf-check: falta la variable de entorno DATABASE_URL", file=sys.stderr)
+    url = database_url("epf-check")
+    if url is None:
         return 2
     if not args.data.is_dir():
         print(f"epf-check: {args.data}: no es una carpeta", file=sys.stderr)

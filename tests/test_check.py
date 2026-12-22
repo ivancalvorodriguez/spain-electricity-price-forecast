@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 import psycopg
 import pytest
 
-from epf_spain import check
+from epf_spain import db
 from epf_spain.check import (
     PRICE,
     SERIES,
@@ -411,7 +411,7 @@ def test_without_the_database_only_the_files(
     tmp_path: Path,
 ) -> None:
     # El puerto 1 no escucha; Windows reintenta hasta el tope: aquí, 1 s
-    monkeypatch.setattr(check, "CONNECT_TIMEOUT", 1)
+    monkeypatch.setattr(db, "CONNECT_TIMEOUT", 1)
     monkeypatch.setenv("DATABASE_URL", "postgresql://nadie@127.0.0.1:1/nada")
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     data = tmp_path / "datos"

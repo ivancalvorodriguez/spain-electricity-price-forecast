@@ -54,6 +54,7 @@ from typing import Any
 import psycopg
 
 from epf_spain import __version__
+from epf_spain.db import connect, database_url
 from epf_spain.madrid import MADRID, clock, day_start_end
 from epf_spain.naive import (
     HORIZONS,
@@ -69,7 +70,6 @@ from epf_spain.naive import (
     source_day,
 )
 
-CONNECT_TIMEOUT = 30  # segundos: Neon dormido tarda unos segundos en despertar
 METHOD = "ingenua semanal"
 MODEL = "ingenua con calendario"
 SOURCE = "OMIE (omie.es), precio marginal del mercado diario, sistema español"
@@ -551,16 +551,15 @@ def main(argv: Sequence[str] | None = None, now: datetime | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    url = os.environ.get("DATABASE_URL")
-    if not url:
-        print("epf-publish: falta la variable de entorno DATABASE_URL", file=sys.stderr)
+    url = database_url("epf-publish")
+    if url is None:
         return 2
     if not args.folder.is_dir():
         print(f"epf-publish: {args.folder}: no es una carpeta", file=sys.stderr)
         return 2
     now = now or datetime.now(UTC)
     try:
-        with psycopg.connect(url, connect_timeout=CONNECT_TIMEOUT) as conn:
+        with connect(url) as conn:
             result = publish(conn, args.folder, now)
     except psycopg.Error as e:
         print(

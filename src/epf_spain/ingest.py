@@ -32,7 +32,6 @@ Si un fichero falla, sigue con los demás y termina con código 1.
 import argparse
 import gzip
 import json
-import os
 import sys
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -42,13 +41,13 @@ from pathlib import Path
 
 import psycopg
 
+from epf_spain.db import connect, database_url
 from epf_spain.omie import OmieError, parse_marginalpdbc
 
 # indicador de ESIOS -> indicator.id (migrations/0002_reference_data.sql).
 # El 600 va al cuartohorario: el archivador empezó en octubre de 2026, un año
 # después del paso del precio a cuartos de hora.
 ESIOS_INDICATOR = {1775: 1, 1777: 2, 1779: 3, 600: 4}
-CONNECT_TIMEOUT = 30  # segundos
 
 INSERT = (
     "INSERT INTO observation (indicator_id, period_start, published_at, value)"
@@ -157,9 +156,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    url = os.environ.get("DATABASE_URL")
-    if not url:
-        print("epf-ingest: falta la variable de entorno DATABASE_URL", file=sys.stderr)
+    url = database_url("epf-ingest")
+    if url is None:
         return 2
     try:
         files = find_files(args.paths)
@@ -172,9 +170,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     try:
-        # Neon dormido tarda unos segundos en despertar; sin tope, una URL mal
-        # escrita espera minutos
-        conn = psycopg.connect(url, connect_timeout=CONNECT_TIMEOUT)
+        conn = connect(url)
     except psycopg.OperationalError as e:
         print(f"epf-ingest: no se puede conectar a la base: {e}", file=sys.stderr)
         return 2

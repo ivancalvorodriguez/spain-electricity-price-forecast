@@ -44,7 +44,13 @@ from pathlib import Path
 
 import psycopg
 
-from epf_spain.db import connect, database_url
+from epf_spain.db import (
+    connect,
+    database_url,
+    forecast_days,
+    omie_days,
+    price_days,
+)
 from epf_spain.madrid import (
     HOUR,
     MADRID,
@@ -193,43 +199,20 @@ def read_db(conn: psycopg.Connection, days: Iterable[date]) -> DbState:
     days = sorted(set(days))
     state: DbState = {}
     by_indicator = {s.indicator: s for s in SERIES}
-    rows = conn.execute(
-        "SELECT day, indicator, hours, hours_present, complete"
-        " FROM forecast_day WHERE day = ANY(%s)",
-        (days,),
-    ).fetchall()
-    for day, indicator, hours, present, complete in rows:
-        state[(day, by_indicator[indicator].name)] = (
-            complete,
-            f"{present} de {hours} horas antes del cierre",
+    for f in forecast_days(conn, days):
+        state[(f.day, by_indicator[f.indicator].name)] = (
+            f.complete,
+            f"{f.present} de {f.hours} horas antes del cierre",
         )
-    rows = conn.execute(
-        "SELECT day, hours, hours_complete, complete"
-        " FROM spot_price_day WHERE day = ANY(%s)",
-        (days,),
-    ).fetchall()
-    for day, hours, hours_complete, complete in rows:
-        state[(day, PRICE.name)] = (
-            complete,
-            f"{hours_complete} de {hours} horas completas",
+    for p in price_days(conn, days):
+        state[(p.day, PRICE.name)] = (
+            p.complete,
+            f"{p.hours_complete} de {p.hours} horas completas",
         )
-    # OMIE aparte: spot_price_day da por bueno el día si lo completa ESIOS. Se
-    # cuentan los cuartos de OMIE de cada día de calendar_day
-    rows = conn.execute(
-        "SELECT c.day, c.hours, count(DISTINCT o.period_start)"
-        " FROM calendar_day c"
-        " LEFT JOIN observation o"
-        "   ON o.indicator_id = (SELECT id FROM indicator WHERE code = %s)"
-        "  AND o.period_start >= c.day::timestamp AT TIME ZONE 'Europe/Madrid'"
-        "  AND o.period_start < (c.day + 1)::timestamp AT TIME ZONE 'Europe/Madrid'"
-        " WHERE c.day = ANY(%s)"
-        " GROUP BY c.day, c.hours",
-        (OMIE.indicator, days),
-    ).fetchall()
-    for day, hours, quarters in rows:
-        state[(day, OMIE.name)] = (
-            quarters == hours * 4,
-            f"{quarters} de {hours * 4} cuartos",
+    for o in omie_days(conn, days, OMIE.indicator):
+        state[(o.day, OMIE.name)] = (
+            o.quarters == o.hours * 4,
+            f"{o.quarters} de {o.hours * 4} cuartos",
         )
     return state
 

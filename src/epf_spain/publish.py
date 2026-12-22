@@ -54,8 +54,8 @@ from typing import Any
 import psycopg
 
 from epf_spain import __version__
-from epf_spain.db import connect, database_url
-from epf_spain.madrid import MADRID, clock, day_start_end
+from epf_spain.db import connect, database_url, read_holidays, read_hourly
+from epf_spain.madrid import MADRID, clock
 from epf_spain.naive import (
     HORIZONS,
     Day,
@@ -79,53 +79,6 @@ MODELS = "calendario"
 ERRORS = "errores.json"
 ERRORS_BY_MONTH = "errores"
 WORST = 10  # los peores días del histórico, en el resumen
-
-# El precio horario de OMIE: la media de los cuartos de cada hora UTC, con la última
-# versión de cada cuarto, y solo las horas completas (cuatro cuartos, o el precio
-# horario de antes del 1 oct 2025). Como Madrid está a horas enteras de UTC, los
-# días de 23 y 25 horas salen bien.
-HOURLY_OMIE = """
-WITH latest AS (
-    SELECT DISTINCT ON (o.indicator_id, o.period_start)
-           o.indicator_id, o.period_start, o.value
-    FROM observation o
-    JOIN indicator i ON i.id = o.indicator_id
-    WHERE i.code IN ('omie_spot_price_15m', 'omie_spot_price_1h')
-      AND o.period_start >= %(start)s AND o.period_start < %(end)s
-    ORDER BY o.indicator_id, o.period_start, o.published_at DESC
-)
-SELECT date_trunc('hour', l.period_start, 'UTC') AS hour, avg(l.value)
-FROM latest l
-JOIN indicator i ON i.id = l.indicator_id
-GROUP BY 1, i.resolution
-HAVING count(*) * i.resolution = interval '1 hour'
-ORDER BY 1
-"""
-
-
-def read_hourly(conn: psycopg.Connection, first: date, last: date) -> Hourly:
-    """El precio horario de OMIE de los días de Madrid de `first` a `last`."""
-    start, _ = day_start_end(first)
-    _, end = day_start_end(last)
-    rows = conn.execute(HOURLY_OMIE, {"start": start, "end": end}).fetchall()
-    return {hour.astimezone(UTC): Decimal(value) for hour, value in rows}
-
-
-# Los festivos nacionales: los de las 15 comunidades peninsulares (migración 0005)
-HOLIDAYS = """
-SELECT day, national_holiday FROM calendar_day
-WHERE day BETWEEN %(first)s AND %(last)s
-"""
-
-
-def read_holidays(
-    conn: psycopg.Connection, first: date, last: date
-) -> dict[date, bool]:
-    """Si cada día de `first` a `last` es festivo nacional. Un año sin festivos
-    cargados no sale: la vista no inventa nada."""
-    rows = conn.execute(HOLIDAYS, {"first": first, "last": last}).fetchall()
-    return dict(rows)
-
 
 # --- Lo que se escribe ------------------------------------------------------------
 

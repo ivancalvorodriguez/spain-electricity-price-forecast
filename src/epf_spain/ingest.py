@@ -1,4 +1,4 @@
-"""Carga en `observation` lo que guarda el archivador de ESIOS y de OMIE.
+"""Carga en `observation` lo que guarda el archivador: ESIOS, OMIE y MIBGAS.
 
 El archivador (el repo privado `archivador_luz`) deja un fichero por serie y día,
 `<serie>/<día>.json.gz`, con `indicador`, `dia`, `publicado_en` (la hora a la que lo
@@ -18,6 +18,9 @@ Los de OMIE (`precio_omie/<día>.json.gz`, con `fuente: omie`) traen en `texto` 
 `marginalpdbc` del día tal cual: entran en `omie_spot_price_15m` (o en el horario, si
 el fichero es de horas), con `published_at` también la hora de descarga
 (`epf_spain.omie`). Un día de OMIE a medias es un error y no entra.
+
+Los de MIBGAS (`gas_mibgas/<día>.json.gz`, con `fuente: mibgas`) traen el índice del
+gas de un día ya cerrado: una fila en `gas_mibgas_es_index` (`epf_spain.mibgas`).
 
 Cada fichero va en su propia transacción: o entra entero o no entra nada.
 
@@ -40,6 +43,7 @@ from pathlib import Path
 import psycopg
 
 from epf_spain.db import connect, database_url
+from epf_spain.mibgas import GAS, MibgasError, parse_index
 from epf_spain.omie import OmieError, parse_marginalpdbc
 from epf_spain.series import SERIES, read_json_gz
 
@@ -87,6 +91,14 @@ def read_archived(path: Path) -> Archived:
                 published_at=_aware(data["publicado_en"], "publicado_en"),
                 values=values,
             )
+        if data.get("fuente") == "mibgas":
+            published_at = _aware(data["publicado_en"], "publicado_en")
+            day = date.fromisoformat(data["dia"])
+            return Archived(
+                indicator_id=GAS,
+                published_at=published_at,
+                values=parse_index(data["valor"], day, published_at),
+            )
         indicator = data["indicador"]
         if indicator not in ESIOS_INDICATOR:
             raise IngestError(f"{path}: indicador de ESIOS desconocido: {indicator!r}")
@@ -102,6 +114,8 @@ def read_archived(path: Path) -> Archived:
         raise
     except OmieError as e:
         raise IngestError(f"{path}: el fichero de OMIE no vale: {e}") from e
+    except MibgasError as e:
+        raise IngestError(f"{path}: el índice de MIBGAS no vale: {e}") from e
     except (OSError, ValueError, KeyError, TypeError) as e:
         raise IngestError(f"{path}: no tiene el formato del archivador: {e!r}") from e
 
@@ -140,7 +154,8 @@ def find_files(paths: Iterable[Path]) -> list[Path]:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="epf-ingest",
-        description="Carga en observation los .json.gz del archivador (ESIOS y OMIE). "
+        description="Carga en observation los .json.gz del archivador (ESIOS, OMIE y "
+        "MIBGAS). "
         "La base, la de la variable de entorno DATABASE_URL.",
     )
     parser.add_argument(

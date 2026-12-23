@@ -267,6 +267,26 @@ def test_a_forecast_is_written_once(
     assert capsys.readouterr().out == "Nada nuevo que publicar\n"
 
 
+@pytest.mark.parametrize(("hour", "minute"), [(0, 5), (17, 28)])
+def test_a_late_run_does_not_issue_the_forecast_of_the_new_day(
+    load_days: Callable[..., None], published: Path, hour: int, minute: int
+) -> None:
+    """El `schedule` de las 20:45 que llega pasada la medianoche."""
+    load_days(*days(date(2026, 12, 10), date(2026, 12, 17)))
+    assert main([str(published)], now=at(date(2026, 12, 15))) == 0
+    assert main([str(published)], now=at(date(2026, 12, 16), hour, minute)) == 0
+    for kind in ("previsiones", "calendario"):
+        assert [p.name for p in (published / kind).iterdir()] == ["2026-12-15.json"]
+    # los errores sí se ponen al día
+    assert [d["dia"] for d in read(published / "errores.json")["dias"]] == [
+        "2026-12-17"
+    ]
+    # y a su hora, la escribe
+    assert main([str(published)], now=at(date(2026, 12, 16), 17, 29)) == 0
+    doc = read(published / "previsiones" / "2026-12-16.json")
+    assert doc["emitida_en"] == "2026-12-16T16:29:00Z"
+
+
 def test_the_error_once_the_real_price_is_known(
     load_days: Callable[..., None], published: Path
 ) -> None:

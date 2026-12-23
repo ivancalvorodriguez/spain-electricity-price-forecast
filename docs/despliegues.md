@@ -466,3 +466,29 @@ ya llevaba los datos.
 - **Nada se recorta:** los errores se rehacen desde la primera previsión en
   cada ejecución. Si un día el cálculo tarda demasiado, la salida es
   guardar los meses cerrados, no recortar el histórico.
+
+## 23/12/2026 · el refactor, una sola capa de acceso (PR #23)
+
+**Qué se hizo.** El PR #23, fusionado con *squash* a las 10:24:51 (`3fab6c4`),
+con la CI en verde, y el servicio *Live* en Render a las 10:25:53: 1 min 2 s de
+la fusión al despliegue. Unos 5 minutos en total, con el cronómetro. Es un
+refactor: la conexión y las consultas pasan a `db.py`, las series se describen
+una vez en `series.py` y `errors_docs` se parte en dos. La versión sigue siendo
+la 0.3.0, porque lo que se publica no cambia ni un byte. `/health` responde 200.
+`publicar`, lanzado a mano a las 10:30, en verde y sin nada nuevo que escribir.
+El archivador, con el código nuevo en las ejecuciones de las 11:10 y las 11:35,
+las dos en verde.
+
+**Qué se rompió.** Nada.
+
+**Lo que podía haberse roto:**
+
+- **El archivador instala `epf-spain` desde `main`:** el refactor le llega en
+  su siguiente ejecución, sin pasar por Render. Se fusionó 45 minutos antes de
+  la de las 11:10. Si la carga hubiera fallado, los datos del día no se
+  perdían: se guardan en su repo antes de instalar el paquete.
+- **Lanzar el archivador a mano antes de las 11:00** no pierde nada, pero
+  apunta tres huecos falsos en su registro, porque ESIOS aún no ha publicado
+  las previsiones de mañana. Por eso se esperó a la ejecución de las 11:10.
+- **Sin probar todavía:** `publicar` no escribió una previsión nueva, porque la
+  del 23 ya estaba. La primera con este código es la del 24.

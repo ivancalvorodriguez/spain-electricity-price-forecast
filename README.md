@@ -122,9 +122,13 @@ epf-ingest datos/precio_spot/2026-11-24.json.gz   # o ficheros sueltos
   `omie_spot_price_15m`, con `published_at` también la hora de descarga
   (`epf_spain.omie`). Tiene que traer todos los cuartos del día de Madrid
   (92, 96 o 100), seguidos y del día que dice; si no, no entra nada.
+- El gas del archivador (`gas_mibgas/<día>.json.gz`, con `fuente: mibgas` y
+  el índice en `valor`) entra en `gas_mibgas_es_index`, con `published_at`
+  la hora de descarga (`epf_spain.mibgas`). Uno descargado antes de acabar
+  su día de gas es un error: el índice todavía podía cambiar.
 
 Corre sola en cada ejecución del archivador, sobre los ficheros de los
-últimos siete días. El histórico de OMIE y MIBGAS no pasa por aquí (ver
+últimos siete días (treinta para el gas). El histórico de OMIE y MIBGAS no pasa por aquí (ver
 *El histórico*).
 
 ### La comprobación: `epf-check`
@@ -329,6 +333,7 @@ propia conexión y confirman, vacían `observation` al acabar. Los datos de prue
 - `test_omie.py`: el `marginalpdbc` (cuartos y horas, el día de 25 horas,
   filas de otro día, cuartos que faltan, una página web en vez del fichero),
   su carga y la comprobación de OMIE en `epf-check`.
+- `test_mibgas.py`: el índice del gas, su carga y los que no valen.
 - `test_publish.py`: la ingenua semanal en los cambios de hora, las horas más
   baratas, el MAE y `epf-publish` de principio a fin (la previsión, que se
   escribe una vez; el error, cuando llega el precio; los huecos), y la página.

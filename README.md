@@ -188,6 +188,9 @@ página sirve esos ficheros: no consulta la base.
   migración de festivos deja esos días sin prever.
 - **Se escribe una sola vez** cada una. Si el fichero de hoy ya existe, no se vuelve a
   calcular: lo publicado es lo que se previó, y el commit dice cuándo.
+- **Nunca antes de las 17:29 de Madrid**, cuando ya está el precio de mañana.
+  GitHub retrasa horas los `schedule` de respaldo: uno que llega pasada la
+  medianoche solo actualiza los errores y no escribe la del día que empieza.
 - **Un día que copia otro incompleto queda sin prever**, con el motivo
   (regla 5), y el comando termina con código 1: el workflow sale en rojo y
   llega el correo.

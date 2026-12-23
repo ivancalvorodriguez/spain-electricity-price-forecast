@@ -23,6 +23,11 @@ en una carpeta, la `publicado/` del repo, que sirve la página:
   Desde la v0.3.0. Un fichero por mes para que el resumen no crezca sin fin: solo
   cambia el del mes en curso.
 
+Las dos previsiones del día D se escriben **desde las 17:29 de Madrid** (`ISSUE_FROM`),
+cuando el archivador carga el precio de D+1. Una ejecución anterior, como un `schedule`
+de GitHub que llega pasada la medianoche, solo actualiza los errores: si escribiera la
+del día que acaba de empezar, la dejaría hecha sin el último precio.
+
 Los errores se rehacen enteros en cada ejecución a partir de las previsiones
 guardadas, y un fichero solo se escribe si cambia. **Todo el histórico se queda a la
 vista, también los días malos**: nada de lo publicado se borra ni se reescribe.
@@ -46,7 +51,7 @@ import os
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -75,6 +80,9 @@ MODEL = "ingenua con calendario"
 SOURCE = "OMIE (omie.es), precio marginal del mercado diario, sistema español"
 UNIT = "EUR/MWh"
 FORECASTS = "previsiones"
+# La previsión de un día se emite desde esta hora de Madrid: la de la ejecución del
+# archivador que trae el precio de mañana
+ISSUE_FROM = time(17, 29)
 MODELS = "calendario"
 ERRORS = "errores.json"
 ERRORS_BY_MONTH = "errores"
@@ -476,7 +484,9 @@ class Result:
 
 
 def publish(conn: psycopg.Connection, folder: Path, now: datetime) -> Result:
-    today = now.astimezone(MADRID).date()
+    local = now.astimezone(MADRID)
+    today = local.date()
+    issue = local.time() >= ISSUE_FROM
     tomorrow = today + timedelta(days=1)
     forecasts = read_forecasts(folder)
     models = read_forecasts(folder, MODELS)
@@ -491,9 +501,9 @@ def publish(conn: psycopg.Connection, folder: Path, now: datetime) -> Result:
 
     written: list[Path] = []
     gaps: list[str] = []
-    # Una sola vez al día cada una: lo publicado no se rehace
+    # Una sola vez al día cada una, y no antes de su hora: lo publicado no se rehace
     path = folder / FORECASTS / f"{today.isoformat()}.json"
-    if not path.exists():
+    if issue and not path.exists():
         doc = forecast_doc(today, now, hourly)
         write_json(path, doc)
         written.append(path)
@@ -504,7 +514,7 @@ def publish(conn: psycopg.Connection, folder: Path, now: datetime) -> Result:
         ]
         forecasts.append(doc)
     path = folder / MODELS / f"{today.isoformat()}.json"
-    if not path.exists():
+    if issue and not path.exists():
         holidays = read_holidays(conn, first, today + timedelta(days=max(HORIZONS)))
         doc = model_doc(today, now, hourly, holidays)
         write_json(path, doc)

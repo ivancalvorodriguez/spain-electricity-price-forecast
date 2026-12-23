@@ -33,8 +33,6 @@ como anotación de error, arriba en la página de la ejecución.
 """
 
 import argparse
-import gzip
-import json
 import os
 import sys
 from collections.abc import Iterable, Sequence
@@ -44,48 +42,21 @@ from pathlib import Path
 
 import psycopg
 
-from epf_spain.madrid import (
-    HOUR,
-    MADRID,
-    QUARTER,
-    day_start_end,
-    madrid,
+from epf_spain.db import (
+    connect,
+    database_url,
+    forecast_days,
+    omie_days,
+    price_days,
 )
+from epf_spain.madrid import MADRID, QUARTER, day_start_end, madrid
 from epf_spain.omie import OmieError, parse_marginalpdbc
+from epf_spain.series import OMIE, PRICE, SERIES, Series, read_json_gz
 
 CLOSE = time(12)  # cierre del mercado diario: las previsiones valen si llegan antes
 DAYS_BACK = 7  # los días anteriores a mañana que se exigen siempre
 FORECASTS_FROM = time(11, 35)  # las previsiones de mañana, tras el repaso
 PRICE_FROM = time(17, 29)  # el precio de mañana, tras su ejecución
-CONNECT_TIMEOUT = 30  # segundos: Neon dormido tarda unos segundos en despertar
-
-
-@dataclass(frozen=True)
-class Series:
-    """Una serie del archivador: su carpeta, su indicador y cómo es un día completo."""
-
-    name: str  # la carpeta del archivador
-    esios: int  # el indicador de ESIOS
-    indicator: str  # indicator.code en la base
-    step: timedelta
-    geo: str
-    forecast: bool  # una previsión solo vale descargada antes del cierre
-
-    @property
-    def per_hour(self) -> int:
-        return HOUR // self.step
-
-
-SERIES = (
-    Series("demanda_prevista", 1775, "demand_forecast", HOUR, "Península", True),
-    Series("eolica_prevista", 1777, "wind_forecast", HOUR, "Península", True),
-    Series("solar_prevista", 1779, "solar_forecast", HOUR, "Península", True),
-    Series("precio_spot", 600, "spot_price_15m", QUARTER, "España", False),
-)
-PRICE = SERIES[3]
-# El precio de OMIE, del archivador desde el 15 dic 2026. Ni indicador de ESIOS ni
-# geo_name: su fichero se mira con check_omie_file
-OMIE = Series("precio_omie", 0, "omie_spot_price_15m", QUARTER, "", False)
 
 
 def close_for(day: date) -> datetime:
@@ -123,8 +94,7 @@ def check_file(path: Path, series: Series, day: date) -> list[str]:
     if not path.exists():
         return ["no hay fichero"]
     try:
-        with gzip.open(path, "rt", encoding="utf-8") as f:
-            doc = json.load(f)
+        doc = read_json_gz(path)
         values = doc["valores"]
         published = datetime.fromisoformat(doc["publicado_en"])
         moments = [datetime.fromisoformat(v["datetime_utc"]) for v in values]
@@ -174,8 +144,7 @@ def check_omie_file(path: Path, day: date) -> list[str]:
     if not path.exists():
         return ["no hay fichero"]
     try:
-        with gzip.open(path, "rt", encoding="utf-8") as f:
-            doc = json.load(f)
+        doc = read_json_gz(path)
         parse_marginalpdbc(doc["texto"], day)
     except OmieError as e:
         return [str(e)]
@@ -193,43 +162,20 @@ def read_db(conn: psycopg.Connection, days: Iterable[date]) -> DbState:
     days = sorted(set(days))
     state: DbState = {}
     by_indicator = {s.indicator: s for s in SERIES}
-    rows = conn.execute(
-        "SELECT day, indicator, hours, hours_present, complete"
-        " FROM forecast_day WHERE day = ANY(%s)",
-        (days,),
-    ).fetchall()
-    for day, indicator, hours, present, complete in rows:
-        state[(day, by_indicator[indicator].name)] = (
-            complete,
-            f"{present} de {hours} horas antes del cierre",
+    for f in forecast_days(conn, days):
+        state[(f.day, by_indicator[f.indicator].name)] = (
+            f.complete,
+            f"{f.present} de {f.hours} horas antes del cierre",
         )
-    rows = conn.execute(
-        "SELECT day, hours, hours_complete, complete"
-        " FROM spot_price_day WHERE day = ANY(%s)",
-        (days,),
-    ).fetchall()
-    for day, hours, hours_complete, complete in rows:
-        state[(day, PRICE.name)] = (
-            complete,
-            f"{hours_complete} de {hours} horas completas",
+    for p in price_days(conn, days):
+        state[(p.day, PRICE.name)] = (
+            p.complete,
+            f"{p.hours_complete} de {p.hours} horas completas",
         )
-    # OMIE aparte: spot_price_day da por bueno el día si lo completa ESIOS. Se
-    # cuentan los cuartos de OMIE de cada día de calendar_day
-    rows = conn.execute(
-        "SELECT c.day, c.hours, count(DISTINCT o.period_start)"
-        " FROM calendar_day c"
-        " LEFT JOIN observation o"
-        "   ON o.indicator_id = (SELECT id FROM indicator WHERE code = %s)"
-        "  AND o.period_start >= c.day::timestamp AT TIME ZONE 'Europe/Madrid'"
-        "  AND o.period_start < (c.day + 1)::timestamp AT TIME ZONE 'Europe/Madrid'"
-        " WHERE c.day = ANY(%s)"
-        " GROUP BY c.day, c.hours",
-        (OMIE.indicator, days),
-    ).fetchall()
-    for day, hours, quarters in rows:
-        state[(day, OMIE.name)] = (
-            quarters == hours * 4,
-            f"{quarters} de {hours * 4} cuartos",
+    for o in omie_days(conn, days, OMIE.indicator):
+        state[(o.day, OMIE.name)] = (
+            o.quarters == o.hours * 4,
+            f"{o.quarters} de {o.hours * 4} cuartos",
         )
     return state
 
@@ -279,7 +225,7 @@ def check(data: Path, now: datetime, url: str) -> Report:
 
     state: DbState | None = None
     try:
-        with psycopg.connect(url, connect_timeout=CONNECT_TIMEOUT) as conn:
+        with connect(url) as conn:
             state = read_db(conn, (day for day, _ in wanted))
     except psycopg.OperationalError as e:
         problems.append(f"La base no responde ({_one_line(e)}): solo los ficheros")
@@ -346,9 +292,8 @@ def main(argv: Sequence[str] | None = None, now: datetime | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    url = os.environ.get("DATABASE_URL")
-    if not url:
-        print("epf-check: falta la variable de entorno DATABASE_URL", file=sys.stderr)
+    url = database_url("epf-check")
+    if url is None:
         return 2
     if not args.data.is_dir():
         print(f"epf-check: {args.data}: no es una carpeta", file=sys.stderr)

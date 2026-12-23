@@ -54,7 +54,8 @@ from typing import Any
 import psycopg
 
 from epf_spain import __version__
-from epf_spain.madrid import MADRID, clock, day_start_end
+from epf_spain.db import connect, database_url, read_holidays, read_hourly
+from epf_spain.madrid import MADRID, clock
 from epf_spain.naive import (
     HORIZONS,
     Day,
@@ -69,7 +70,6 @@ from epf_spain.naive import (
     source_day,
 )
 
-CONNECT_TIMEOUT = 30  # segundos: Neon dormido tarda unos segundos en despertar
 METHOD = "ingenua semanal"
 MODEL = "ingenua con calendario"
 SOURCE = "OMIE (omie.es), precio marginal del mercado diario, sistema español"
@@ -79,53 +79,6 @@ MODELS = "calendario"
 ERRORS = "errores.json"
 ERRORS_BY_MONTH = "errores"
 WORST = 10  # los peores días del histórico, en el resumen
-
-# El precio horario de OMIE: la media de los cuartos de cada hora UTC, con la última
-# versión de cada cuarto, y solo las horas completas (cuatro cuartos, o el precio
-# horario de antes del 1 oct 2025). Como Madrid está a horas enteras de UTC, los
-# días de 23 y 25 horas salen bien.
-HOURLY_OMIE = """
-WITH latest AS (
-    SELECT DISTINCT ON (o.indicator_id, o.period_start)
-           o.indicator_id, o.period_start, o.value
-    FROM observation o
-    JOIN indicator i ON i.id = o.indicator_id
-    WHERE i.code IN ('omie_spot_price_15m', 'omie_spot_price_1h')
-      AND o.period_start >= %(start)s AND o.period_start < %(end)s
-    ORDER BY o.indicator_id, o.period_start, o.published_at DESC
-)
-SELECT date_trunc('hour', l.period_start, 'UTC') AS hour, avg(l.value)
-FROM latest l
-JOIN indicator i ON i.id = l.indicator_id
-GROUP BY 1, i.resolution
-HAVING count(*) * i.resolution = interval '1 hour'
-ORDER BY 1
-"""
-
-
-def read_hourly(conn: psycopg.Connection, first: date, last: date) -> Hourly:
-    """El precio horario de OMIE de los días de Madrid de `first` a `last`."""
-    start, _ = day_start_end(first)
-    _, end = day_start_end(last)
-    rows = conn.execute(HOURLY_OMIE, {"start": start, "end": end}).fetchall()
-    return {hour.astimezone(UTC): Decimal(value) for hour, value in rows}
-
-
-# Los festivos nacionales: los de las 15 comunidades peninsulares (migración 0005)
-HOLIDAYS = """
-SELECT day, national_holiday FROM calendar_day
-WHERE day BETWEEN %(first)s AND %(last)s
-"""
-
-
-def read_holidays(
-    conn: psycopg.Connection, first: date, last: date
-) -> dict[date, bool]:
-    """Si cada día de `first` a `last` es festivo nacional. Un año sin festivos
-    cargados no sale: la vista no inventa nada."""
-    rows = conn.execute(HOLIDAYS, {"first": first, "last": last}).fetchall()
-    return dict(rows)
-
 
 # --- Lo que se escribe ------------------------------------------------------------
 
@@ -244,6 +197,18 @@ def _aligned(forecast: Day, actual: Day) -> list[float | None]:
     return [float(cents(by_moment[m])) if m in by_moment else None for m, _ in actual]
 
 
+@dataclass(frozen=True)
+class Published:
+    """Una previsión publicada, con la ingenua semanal emitida el mismo día."""
+
+    issued: str
+    k: int
+    method: str
+    version: str
+    forecast: Day
+    naive: Day | None  # None si el día que copiaba la ingenua estaba incompleto
+
+
 @dataclass
 class Scored:
     """Una previsión publicada con su error."""
@@ -324,6 +289,66 @@ def _versions(
     return out
 
 
+def _published_by_day(
+    forecasts: list[dict[str, Any]], models: list[dict[str, Any]]
+) -> dict[date, list[Published]]:
+    """Las previsiones publicadas de cada día previsto, emparejadas con su ingenua.
+
+    La publicada de cada día de emisión es la de `models` si la hay y, si no, la
+    ingenua. Las que salieron sin horas no están.
+    """
+    naive = _by_issue(forecasts)
+    model = _by_issue(models)
+    issued_models = {doc["emitida"] for doc in models}
+    by_day: dict[date, list[Published]] = {}
+    for (issued, k), (version, entry) in naive.items():
+        method = METHOD
+        reference = entry["horas"]
+        if issued in issued_models:
+            method = MODEL
+            version, entry = model[issued, k]
+        if entry["horas"] is None:
+            continue
+        by_day.setdefault(date.fromisoformat(entry["dia"]), []).append(
+            Published(
+                issued,
+                k,
+                method,
+                version,
+                _day_from(entry["horas"]),
+                _day_from(reference) if reference is not None else None,
+            )
+        )
+    return by_day
+
+
+def _score_day(
+    day: date, actual: Day, published: list[Published]
+) -> tuple[list[Scored], list[dict[str, Any]]]:
+    """El error de cada previsión publicada de `day`, por horizonte, y su detalle hora
+    a hora. La ingenua va en el detalle solo si previó otra cosa."""
+    scored: list[Scored] = []
+    detail: list[dict[str, Any]] = []
+    for p in sorted(published, key=lambda p: p.k):
+        s = Scored(
+            day,
+            p.issued,
+            p.k,
+            p.method,
+            p.version,
+            mae(p.forecast, actual),
+            mae(p.naive, actual) if p.naive is not None else None,
+        )
+        scored.append(s)
+        prices = _aligned(p.forecast, actual)
+        weekly = _aligned(p.naive, actual) if p.naive is not None else None
+        detail.append(
+            _meta(s)
+            | {"precios": prices, "ingenua": weekly if weekly != prices else None}
+        )
+    return scored, detail
+
+
 def errors_docs(
     forecasts: list[dict[str, Any]],
     hourly: Hourly,
@@ -339,29 +364,8 @@ def errors_docs(
     publica) o aunque su precio real esté incompleto (sin error, con el motivo).
     """
     models = models or []
-    naive = _by_issue(forecasts)
-    model = _by_issue(models)
-    issued_models = {doc["emitida"] for doc in models}
-    by_day: dict[date, list[tuple[str, int, str, str, Day, Day | None]]] = {}
-    for (issued, k), (version, entry) in naive.items():
-        method = METHOD
-        if issued in issued_models:
-            method = MODEL
-            version, entry = model[issued, k]
-        if entry["horas"] is None:
-            continue
-        reference = naive[issued, k][1]["horas"]
-        by_day.setdefault(date.fromisoformat(entry["dia"]), []).append(
-            (
-                issued,
-                k,
-                method,
-                version,
-                _day_from(entry["horas"]),
-                _day_from(reference) if reference is not None else None,
-            )
-        )
-    covered = [date.fromisoformat(e["dia"]) for _, e in naive.values()]
+    by_day = _published_by_day(forecasts, models)
+    covered = [date.fromisoformat(e["dia"]) for doc in forecasts for e in doc["dias"]]
     summary_days: list[dict[str, Any]] = []
     detail: dict[str, list[dict[str, Any]]] = {}
     scored: list[Scored] = []
@@ -380,29 +384,14 @@ def errors_docs(
             day += timedelta(days=1)
             continue
         mean_real = float(cents(sum(p for _, p in actual) / len(actual)))
-        items, full = [], []
-        for issued, k, method, version, forecast, reference in sorted(
-            by_day.get(day, []), key=lambda f: f[1]
-        ):
-            s = Scored(
-                day,
-                issued,
-                k,
-                method,
-                version,
-                mae(forecast, actual),
-                mae(reference, actual) if reference is not None else None,
-            )
-            scored.append(s)
-            items.append(_meta(s))
-            prices = _aligned(forecast, actual)
-            weekly = _aligned(reference, actual) if reference is not None else None
-            full.append(
-                _meta(s)
-                | {"precios": prices, "ingenua": weekly if weekly != prices else None}
-            )
+        day_scored, full = _score_day(day, actual, by_day.get(day, []))
+        scored += day_scored
         summary_days.append(
-            {"dia": day.isoformat(), "media_real": mean_real, "previsiones": items}
+            {
+                "dia": day.isoformat(),
+                "media_real": mean_real,
+                "previsiones": [_meta(s) for s in day_scored],
+            }
         )
         detail.setdefault(day.isoformat()[:7], []).append(
             {
@@ -551,16 +540,15 @@ def main(argv: Sequence[str] | None = None, now: datetime | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    url = os.environ.get("DATABASE_URL")
-    if not url:
-        print("epf-publish: falta la variable de entorno DATABASE_URL", file=sys.stderr)
+    url = database_url("epf-publish")
+    if url is None:
         return 2
     if not args.folder.is_dir():
         print(f"epf-publish: {args.folder}: no es una carpeta", file=sys.stderr)
         return 2
     now = now or datetime.now(UTC)
     try:
-        with psycopg.connect(url, connect_timeout=CONNECT_TIMEOUT) as conn:
+        with connect(url) as conn:
             result = publish(conn, args.folder, now)
     except psycopg.Error as e:
         print(

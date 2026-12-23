@@ -15,7 +15,7 @@ from pathlib import Path
 import psycopg
 import pytest
 
-from epf_spain import ingest
+from epf_spain import db
 from epf_spain.ingest import IngestError, load_file, main
 
 ESIOS = Path(__file__).parent / "fixtures" / "esios"
@@ -235,7 +235,7 @@ def test_command_that_cannot_connect_says_so(
 ) -> None:
     # El puerto 1 no escucha. Linux rechaza la conexión al momento, pero Windows
     # la reintenta y llegaría al tope de 30 s: aquí, 1 s
-    monkeypatch.setattr(ingest, "CONNECT_TIMEOUT", 1)
+    monkeypatch.setattr(db, "CONNECT_TIMEOUT", 1)
     monkeypatch.setenv("DATABASE_URL", "postgresql://nadie@127.0.0.1:1/nada")
     assert main([str(ESIOS)]) == 2
     assert "no se puede conectar a la base" in capsys.readouterr().err

@@ -3,20 +3,20 @@
  "referencia": "ingenua semanal",
  "fuente": "OMIE (omie.es), precio marginal del mercado diario, sistema español",
  "unidad": "EUR/MWh",
- "hasta": "2026-12-24",
+ "hasta": "2026-12-25",
  "resumen": {
-  "dias_con_error": 8,
-  "previsiones_evaluadas": 33,
-  "mae": 84.84,
-  "mae_ingenua": 84.84,
-  "rmae": 1.0,
+  "dias_con_error": 9,
+  "previsiones_evaluadas": 39,
+  "mae": 77.6,
+  "mae_ingenua": 81.15,
+  "rmae": 0.956,
   "mae_por_horizonte": {
-   "2": 81.13,
-   "3": 90.53,
-   "4": 100.08,
-   "5": 88.93,
-   "6": 67.63,
-   "7": 67.12
+   "2": 76.31,
+   "3": 83.93,
+   "4": 91.18,
+   "5": 80.41,
+   "6": 61.66,
+   "7": 59.78
   }
  },
  "semanas": [
@@ -31,10 +31,10 @@
   {
    "semana": "2026-W52",
    "desde": "2026-12-21",
-   "previsiones": 23,
-   "mae": 67.57,
-   "mae_ingenua": 67.57,
-   "rmae": 1.0
+   "previsiones": 29,
+   "mae": 61.4,
+   "mae_ingenua": 66.18,
+   "rmae": 0.928
   }
  ],
  "versiones": [
@@ -105,6 +105,15 @@
    "version": "0.3.0",
    "mae": 53.23,
    "mae_ingenua": 53.23
+  },
+  {
+   "dia": "2026-12-25",
+   "emitida": "2026-12-23",
+   "horizonte": 2,
+   "metodo": "ingenua con calendario",
+   "version": "0.3.0",
+   "mae": 37.77,
+   "mae_ingenua": 60.87
   },
   {
    "dia": "2026-12-18",
@@ -438,6 +447,60 @@
      "version": "0.3.0",
      "mae": 53.23,
      "mae_ingenua": 53.23
+    }
+   ]
+  },
+  {
+   "dia": "2026-12-25",
+   "media_real": 112.8,
+   "previsiones": [
+    {
+     "emitida": "2026-12-23",
+     "horizonte": 2,
+     "metodo": "ingenua con calendario",
+     "version": "0.3.0",
+     "mae": 37.77,
+     "mae_ingenua": 60.87
+    },
+    {
+     "emitida": "2026-12-22",
+     "horizonte": 3,
+     "metodo": "ingenua con calendario",
+     "version": "0.3.0",
+     "mae": 37.77,
+     "mae_ingenua": 60.87
+    },
+    {
+     "emitida": "2026-12-21",
+     "horizonte": 4,
+     "metodo": "ingenua con calendario",
+     "version": "0.3.0",
+     "mae": 37.77,
+     "mae_ingenua": 60.87
+    },
+    {
+     "emitida": "2026-12-20",
+     "horizonte": 5,
+     "metodo": "ingenua con calendario",
+     "version": "0.3.0",
+     "mae": 37.77,
+     "mae_ingenua": 60.87
+    },
+    {
+     "emitida": "2026-12-19",
+     "horizonte": 6,
+     "metodo": "ingenua con calendario",
+     "version": "0.3.0",
+     "mae": 37.77,
+     "mae_ingenua": 60.87
+    },
+    {
+     "emitida": "2026-12-18",
+     "horizonte": 7,
+     "metodo": "ingenua con calendario",
+     "version": "0.3.0",
+     "mae": 37.77,
+     "mae_ingenua": 60.87
     }
    ]
   }

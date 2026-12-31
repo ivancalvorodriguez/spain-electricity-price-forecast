@@ -3,20 +3,20 @@
  "referencia": "ingenua semanal",
  "fuente": "OMIE (omie.es), precio marginal del mercado diario, sistema español",
  "unidad": "EUR/MWh",
- "hasta": "2026-12-31",
+ "hasta": "2027-01-01",
  "resumen": {
-  "dias_con_error": 15,
-  "previsiones_evaluadas": 75,
-  "mae": 65.13,
-  "mae_ingenua": 66.97,
-  "rmae": 0.972,
+  "dias_con_error": 16,
+  "previsiones_evaluadas": 81,
+  "mae": 66.42,
+  "mae_ingenua": 68.13,
+  "rmae": 0.975,
   "mae_por_horizonte": {
-   "2": 66.43,
-   "3": 70.08,
-   "4": 72.92,
-   "5": 66.01,
-   "6": 56.18,
-   "7": 54.88
+   "2": 67.44,
+   "3": 70.92,
+   "4": 73.61,
+   "5": 67.29,
+   "6": 58.38,
+   "7": 57.4
   }
  },
  "semanas": [
@@ -39,9 +39,9 @@
   {
    "semana": "2026-W53",
    "desde": "2026-12-28",
-   "previsiones": 24,
-   "mae": 53.88,
-   "mae_ingenua": 53.88,
+   "previsiones": 30,
+   "mae": 59.63,
+   "mae_ingenua": 59.63,
    "rmae": 1.0
   }
  ],
@@ -97,6 +97,15 @@
    "mae_ingenua": 90.74
   },
   {
+   "dia": "2027-01-01",
+   "emitida": "2026-12-30",
+   "horizonte": 2,
+   "metodo": "ingenua con calendario",
+   "version": "0.3.0",
+   "mae": 82.61,
+   "mae_ingenua": 82.61
+  },
+  {
    "dia": "2026-12-28",
    "emitida": "2026-12-26",
    "horizonte": 2,
@@ -140,19 +149,11 @@
    "version": "0.3.0",
    "mae": 53.23,
    "mae_ingenua": 53.23
-  },
-  {
-   "dia": "2026-12-25",
-   "emitida": "2026-12-23",
-   "horizonte": 2,
-   "metodo": "ingenua con calendario",
-   "version": "0.3.0",
-   "mae": 37.77,
-   "mae_ingenua": 60.87
   }
  ],
  "meses": [
-  "2026-12"
+  "2026-12",
+  "2027-01"
  ],
  "dias": [
   {
@@ -842,6 +843,60 @@
      "version": "0.3.0",
      "mae": 93.2,
      "mae_ingenua": 93.2
+    }
+   ]
+  },
+  {
+   "dia": "2027-01-01",
+   "media_real": 30.19,
+   "previsiones": [
+    {
+     "emitida": "2026-12-30",
+     "horizonte": 2,
+     "metodo": "ingenua con calendario",
+     "version": "0.3.0",
+     "mae": 82.61,
+     "mae_ingenua": 82.61
+    },
+    {
+     "emitida": "2026-12-29",
+     "horizonte": 3,
+     "metodo": "ingenua con calendario",
+     "version": "0.3.0",
+     "mae": 82.61,
+     "mae_ingenua": 82.61
+    },
+    {
+     "emitida": "2026-12-28",
+     "horizonte": 4,
+     "metodo": "ingenua con calendario",
+     "version": "0.3.0",
+     "mae": 82.61,
+     "mae_ingenua": 82.61
+    },
+    {
+     "emitida": "2026-12-27",
+     "horizonte": 5,
+     "metodo": "ingenua con calendario",
+     "version": "0.3.0",
+     "mae": 82.61,
+     "mae_ingenua": 82.61
+    },
+    {
+     "emitida": "2026-12-26",
+     "horizonte": 6,
+     "metodo": "ingenua con calendario",
+     "version": "0.3.0",
+     "mae": 82.61,
+     "mae_ingenua": 82.61
+    },
+    {
+     "emitida": "2026-12-25",
+     "horizonte": 7,
+     "metodo": "ingenua con calendario",
+     "version": "0.3.0",
+     "mae": 82.61,
+     "mae_ingenua": 82.61
     }
    ]
   }
